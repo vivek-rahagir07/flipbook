@@ -1,10 +1,17 @@
 import { createFlipbookViewer } from './flipbookViewer.js';
 import { createShareModal } from './shareModal.js';
 import { formatFileSize } from './pdfRenderer.js';
+import { getLocalBookRecord, saveLocalBook } from './localStore.js';
 
 const navBadge = document.getElementById('nav-book-count');
 const uploadView = document.getElementById('upload-view');
 const studioView = document.getElementById('studio-view');
+
+// Source tabs
+const tabSourceFile = document.getElementById('tab-source-file');
+const tabSourceUrl = document.getElementById('tab-source-url');
+const urlPanel = document.getElementById('url-panel');
+const externalUrlInput = document.getElementById('external-url-input');
 
 // Upload form elements
 const uploadForm = document.getElementById('upload-form');
@@ -34,14 +41,27 @@ const studioAuthorInput = document.getElementById('studio-author-input');
 const studioThemeSelect = document.getElementById('studio-theme-select');
 const studioBindingBtn = document.getElementById('studio-binding-btn');
 const studioViewerMount = document.getElementById('studio-viewer-mount');
+const vercelHintEl = document.getElementById('vercel-storage-hint');
 
 const shareModal = createShareModal();
 
+let serverEnv = { isVercel: false, hasBlob: false };
+let sourceMode = 'file'; // 'file' | 'url'
 let selectedFile = null;
 let selectedTheme = 'parchment';
 let selectedHardCover = true;
 let activeBook = null;
+let activePdfSource = null;
+let activePdfBuffer = null;
+let activeShareUrl = null;
 let activeViewer = null;
+
+fetch('/api/health')
+  .then((r) => r.json())
+  .then((d) => {
+    serverEnv = { isVercel: Boolean(d.isVercel), hasBlob: Boolean(d.hasBlob) };
+  })
+  .catch(() => {});
 
 function refreshLibraryCount() {
   fetch('/api/books')
@@ -73,6 +93,52 @@ function showError(msg) {
   }
 }
 
+function updateSubmitState() {
+  if (sourceMode === 'file') {
+    submitUploadBtn.disabled = !selectedFile;
+    submitUploadBtn.textContent = 'Generate Flipbook & Export Link';
+  } else {
+    const val = externalUrlInput.value.trim();
+    submitUploadBtn.disabled = !/^https?:\/\/.+/i.test(val);
+    submitUploadBtn.textContent = 'Create Shareable Flipbook Link';
+  }
+}
+
+tabSourceFile.addEventListener('click', () => {
+  sourceMode = 'file';
+  tabSourceFile.classList.add('active');
+  tabSourceUrl.classList.remove('active');
+  dropzone.classList.remove('hidden');
+  urlPanel.classList.add('hidden');
+  showError(null);
+  updateSubmitState();
+});
+
+tabSourceUrl.addEventListener('click', () => {
+  sourceMode = 'url';
+  tabSourceUrl.classList.add('active');
+  tabSourceFile.classList.remove('active');
+  dropzone.classList.add('hidden');
+  urlPanel.classList.remove('hidden');
+  showError(null);
+  updateSubmitState();
+  externalUrlInput.focus();
+});
+
+externalUrlInput.addEventListener('input', () => {
+  updateSubmitState();
+  if (!titleInput.value.trim()) {
+    try {
+      const u = new URL(externalUrlInput.value.trim());
+      const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+      const clean = decodeURIComponent(seg).replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
+      if (clean) titleInput.value = clean;
+    } catch {
+      // Ignore partial URL
+    }
+  }
+});
+
 function setSelectedFile(file) {
   if (!file) return;
   if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
@@ -84,7 +150,7 @@ function setSelectedFile(file) {
   dropzone.classList.add('has-file');
   dropzoneTitle.textContent = file.name;
   dropzoneSub.textContent = `${formatFileSize(file.size)} · Ready to convert · Click to replace`;
-  submitUploadBtn.disabled = false;
+  updateSubmitState();
 
   const derived = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
   titleInput.value = derived || 'Untitled Book';
@@ -130,21 +196,138 @@ coverBtns.forEach((btn) => {
   });
 });
 
-uploadForm.addEventListener('submit', (e) => {
+function buildExternalShareUrl(book, rawSrcUrl) {
+  const params = new URLSearchParams({
+    src: rawSrcUrl,
+    title: book.title || 'Flipbook',
+    author: book.author || '',
+    theme: book.theme || 'parchment',
+    hardCover: book.hardCover ? '1' : '0',
+  });
+  return `${window.location.origin}/book/external?${params.toString()}`;
+}
+
+async function uploadViaVercelBlob(file, meta) {
+  const tokenRes = await fetch('/api/blob/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: meta.title }),
+  });
+  const tokenData = await tokenRes.json();
+  if (!tokenRes.ok || !tokenData.clientToken) {
+    throw new Error(tokenData.error || 'Could not obtain upload token.');
+  }
+
+  const { put } = await import('https://esm.sh/@vercel/blob@2.9.0/client');
+  const blobRes = await put(tokenData.pathname, file, {
+    access: 'public',
+    token: tokenData.clientToken,
+    contentType: 'application/pdf',
+    multipart: file.size > 4 * 1024 * 1024,
+    onUploadProgress: (evt) => {
+      if (typeof evt.percentage === 'number') {
+        const pct = Math.round(evt.percentage);
+        progressFill.style.width = `${pct}%`;
+        progressPct.textContent = `${pct}%`;
+      }
+    },
+  });
+
+  const regRes = await fetch('/api/books/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: tokenData.id,
+      title: meta.title,
+      author: meta.author,
+      originalFilename: file.name,
+      fileSize: file.size,
+      theme: meta.theme,
+      hardCover: meta.hardCover,
+      pdfUrl: blobRes.url,
+    }),
+  });
+  const regData = await regRes.json();
+  if (!regRes.ok || !regData.book) {
+    throw new Error(regData.error || 'Failed to register book.');
+  }
+  return regData.book;
+}
+
+uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  showError(null);
+
+  if (sourceMode === 'url') {
+    const rawUrl = externalUrlInput.value.trim();
+    if (!/^https?:\/\/.+/i.test(rawUrl)) {
+      showError('Please enter a valid http(s) PDF URL.');
+      return;
+    }
+    const book = {
+      id: 'external',
+      title: titleInput.value.trim() || 'Shared PDF Book',
+      author: authorInput.value.trim(),
+      theme: selectedTheme,
+      hardCover: selectedHardCover,
+      soundEnabled: true,
+      externalSrc: rawUrl,
+    };
+    const shareUrl = buildExternalShareUrl(book, rawUrl);
+    const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(rawUrl)}`;
+    renderStudio(book, { pdfSource: proxyUrl, shareUrl });
+    return;
+  }
+
   if (!selectedFile) return;
 
-  showError(null);
   submitUploadBtn.disabled = true;
   submitUploadBtn.textContent = 'Creating Flipbook…';
   progressWrap.classList.remove('hidden');
   progressFill.style.width = '0%';
   progressPct.textContent = '0%';
 
+  const file = selectedFile;
+  const title = titleInput.value.trim() || file.name.replace(/\.pdf$/i, '') || 'Untitled Book';
+  const author = authorInput.value.trim();
+
+  // Read buffer for local IndexedDB cache / Portable HTML fallback
+  let fileBuffer = null;
+  try {
+    if (file.size <= 60 * 1024 * 1024) {
+      fileBuffer = await file.arrayBuffer();
+    }
+  } catch {
+    fileBuffer = null;
+  }
+
+  // Path 1: Direct Vercel Blob upload when BLOB_READ_WRITE_TOKEN is configured
+  if (serverEnv.hasBlob) {
+    try {
+      const book = await uploadViaVercelBlob(file, {
+        title,
+        author,
+        theme: selectedTheme,
+        hardCover: selectedHardCover,
+      });
+      if (fileBuffer) await saveLocalBook(book, fileBuffer);
+      selectedFile = null;
+      progressWrap.classList.add('hidden');
+      updateSubmitState();
+      navigateToStudio(book.id, book, fileBuffer);
+    } catch (err) {
+      progressWrap.classList.add('hidden');
+      updateSubmitState();
+      showError(err.message || 'Cloud upload failed.');
+    }
+    return;
+  }
+
+  // Path 2: Standard Express upload (/api/books)
   const fd = new FormData();
-  fd.append('file', selectedFile);
-  fd.append('title', titleInput.value.trim() || selectedFile.name.replace(/\.pdf$/i, ''));
-  fd.append('author', authorInput.value.trim());
+  fd.append('file', file);
+  fd.append('title', title);
+  fd.append('author', author);
   fd.append('theme', selectedTheme);
   fd.append('hardCover', String(selectedHardCover));
 
@@ -159,36 +342,53 @@ uploadForm.addEventListener('submit', (e) => {
     }
   };
 
-  xhr.onload = () => {
-    submitUploadBtn.textContent = 'Generate Flipbook & Export Link';
+  xhr.onload = async () => {
     progressWrap.classList.add('hidden');
 
-    if (xhr.status === 413) {
-      submitUploadBtn.disabled = false;
-      showError('This PDF exceeds Vercel’s 4.5 MB serverless upload limit. Please use a PDF under 4.5 MB, or run locally (npm start) for books up to 100 MB.');
+    if (xhr.status === 413 && fileBuffer) {
+      // On Vercel without Blob (> 4.4 MB): fall back to browser-local Studio + Portable HTML Export
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'book';
+      const localBook = {
+        id: `${slug}-local-${Math.random().toString(16).slice(2, 6)}`,
+        title,
+        author,
+        originalFilename: file.name,
+        fileSize: file.size,
+        pageCount: null,
+        theme: selectedTheme,
+        hardCover: selectedHardCover,
+        soundEnabled: true,
+        createdAt: new Date().toISOString(),
+        views: 0,
+        localOnly: true,
+      };
+      await saveLocalBook(localBook, fileBuffer);
+      selectedFile = null;
+      updateSubmitState();
+      navigateToStudio(localBook.id, localBook, fileBuffer);
       return;
     }
 
     try {
       const res = JSON.parse(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300 && res.book) {
+        if (fileBuffer) await saveLocalBook(res.book, fileBuffer);
         selectedFile = null;
-        submitUploadBtn.disabled = true;
-        navigateToStudio(res.book.id, res.book);
+        updateSubmitState();
+        navigateToStudio(res.book.id, res.book, fileBuffer);
       } else {
-        submitUploadBtn.disabled = false;
+        updateSubmitState();
         showError(res.error || 'Upload failed. Please try again.');
       }
     } catch {
-      submitUploadBtn.disabled = false;
+      updateSubmitState();
       showError('Unexpected server response during upload.');
     }
   };
 
   xhr.onerror = () => {
-    submitUploadBtn.disabled = false;
-    submitUploadBtn.textContent = 'Generate Flipbook & Export Link';
     progressWrap.classList.add('hidden');
+    updateSubmitState();
     showError('Network error while uploading PDF.');
   };
 
@@ -217,6 +417,18 @@ sampleBookBtn.addEventListener('click', async () => {
 
 async function patchActiveBook(patch) {
   if (!activeBook) return;
+  if (activeBook.externalSrc) {
+    Object.assign(activeBook, patch);
+    activeShareUrl = buildExternalShareUrl(activeBook, activeBook.externalSrc);
+    studioExportUrl.value = activeShareUrl;
+    studioOpenLink.href = activeShareUrl;
+    return;
+  }
+  if (activeBook.localOnly) {
+    Object.assign(activeBook, patch);
+    await saveLocalBook(activeBook, activePdfBuffer);
+    return;
+  }
   studioSaving.classList.remove('hidden');
   try {
     const res = await fetch(`/api/books/${activeBook.id}`, {
@@ -227,6 +439,7 @@ async function patchActiveBook(patch) {
     const data = await res.json();
     if (res.ok && data.book) {
       activeBook = data.book;
+      if (activePdfBuffer) await saveLocalBook(activeBook, activePdfBuffer);
     }
   } catch {
     // Ignore
@@ -235,21 +448,37 @@ async function patchActiveBook(patch) {
   }
 }
 
-function renderStudio(book) {
+function renderStudio(book, opts = {}) {
   activeBook = book;
+  activePdfBuffer = opts.pdfBuffer || null;
+  activePdfSource = opts.pdfSource || (activePdfBuffer ? new Uint8Array(activePdfBuffer.slice(0)) : `/api/books/${book.id}/pdf`);
+  activeShareUrl = opts.shareUrl || `${window.location.origin}/book/${book.id}`;
+
   document.body.classList.add('studio-active');
   uploadView.classList.add('hidden');
   studioView.classList.remove('hidden');
 
-  const shareUrl = `${window.location.origin}/book/${book.id}`;
-  studioExportUrl.value = shareUrl;
-  studioOpenLink.href = `/book/${book.id}`;
+  studioExportUrl.value = activeShareUrl;
+  studioOpenLink.href = activeShareUrl;
   studioTitleInput.value = book.title;
   studioAuthorInput.value = book.author || '';
   studioThemeSelect.value = book.theme || 'parchment';
   studioBindingBtn.textContent = book.hardCover ? 'Hardcover' : 'Softcover';
   studioBindingBtn.className = book.hardCover ? 'btn btn-dark' : 'btn btn-outline';
   studioBindingBtn.style.padding = '7px 12px';
+
+  // Show helpful storage banner on Vercel when Blob is not yet connected
+  if (book.localOnly) {
+    vercelHintEl.innerHTML =
+      '<strong>File exceeds Vercel’s 4.4 MB serverless upload limit:</strong> Previewing from browser storage. Click <strong>Embed, QR &amp; HTML &rarr; Download Portable Flipbook (.html)</strong> to share it anywhere, or enable <strong>Vercel Blob</strong> in your Vercel dashboard for short public URLs up to 100 MB.';
+    vercelHintEl.classList.remove('hidden');
+  } else if (serverEnv.isVercel && !serverEnv.hasBlob && !book.isSample && !book.externalSrc) {
+    vercelHintEl.innerHTML =
+      '<strong>Temporary Vercel Mode:</strong> Without Vercel Blob configured, uploaded PDF links live in ephemeral <code>/tmp</code> storage. For permanent global links across all devices, add <strong>Vercel Blob</strong> storage in your Vercel project, or use <strong>Download Portable Flipbook (.html)</strong> / <strong>From Public PDF URL</strong>.';
+    vercelHintEl.classList.remove('hidden');
+  } else {
+    vercelHintEl.classList.add('hidden');
+  }
 
   if (activeViewer) {
     activeViewer.destroy();
@@ -258,6 +487,7 @@ function renderStudio(book) {
 
   activeViewer = createFlipbookViewer(studioViewerMount, {
     book,
+    pdfSource: activePdfSource,
     theme: book.theme,
     hardCover: book.hardCover,
     soundEnabled: book.soundEnabled,
@@ -273,9 +503,9 @@ function renderStudio(book) {
 studioExportUrl.addEventListener('focus', () => studioExportUrl.select());
 
 studioCopyBtn.addEventListener('click', async () => {
-  if (!activeBook) return;
+  if (!activeShareUrl) return;
   try {
-    await navigator.clipboard.writeText(`${window.location.origin}/book/${activeBook.id}`);
+    await navigator.clipboard.writeText(activeShareUrl);
     studioCopyBtn.textContent = 'Copied!';
     setTimeout(() => {
       studioCopyBtn.textContent = 'Copy Link';
@@ -286,7 +516,12 @@ studioCopyBtn.addEventListener('click', async () => {
 });
 
 studioShareBtn.addEventListener('click', () => {
-  if (activeBook) shareModal.open(activeBook);
+  if (!activeBook) return;
+  shareModal.open(activeBook, {
+    shareUrl: activeShareUrl,
+    pdfSrc: typeof activePdfSource === 'string' ? activePdfSource : undefined,
+    pdfData: activePdfBuffer || undefined,
+  });
 });
 
 studioTitleInput.addEventListener('blur', () => {
@@ -333,12 +568,22 @@ async function loadStudioById(id) {
 
   try {
     const res = await fetch(`/api/books/${id}`);
-    if (!res.ok) {
-      throw new Error('Flipbook not found.');
+    if (res.ok) {
+      const data = await res.json();
+      const localRec = await getLocalBookRecord(id);
+      renderStudio(data.book, { pdfBuffer: localRec?.pdfData || null });
+      refreshLibraryCount();
+      return;
     }
-    const data = await res.json();
-    renderStudio(data.book);
-    refreshLibraryCount();
+
+    const localRec = await getLocalBookRecord(id);
+    if (localRec?.meta && localRec?.pdfData) {
+      renderStudio(localRec.meta, { pdfBuffer: localRec.pdfData });
+      refreshLibraryCount();
+      return;
+    }
+
+    throw new Error('Flipbook not found.');
   } catch (err) {
     studioViewerMount.innerHTML = `
       <div class="empty-state">
@@ -350,11 +595,11 @@ async function loadStudioById(id) {
   }
 }
 
-function navigateToStudio(id, preloadedBook = null) {
+function navigateToStudio(id, preloadedBook = null, pdfBuffer = null) {
   window.history.pushState({ studioId: id }, '', `/studio/${id}`);
   refreshLibraryCount();
   if (preloadedBook) {
-    renderStudio(preloadedBook);
+    renderStudio(preloadedBook, { pdfBuffer });
   } else {
     loadStudioById(id);
   }
@@ -375,7 +620,6 @@ window.addEventListener('popstate', () => {
   }
 });
 
-// Initial route check
 refreshLibraryCount();
 const initialId = getStudioBookIdFromPath();
 if (initialId) {

@@ -1,5 +1,6 @@
 import { createFlipbookViewer } from './flipbookViewer.js';
 import { createShareModal } from './shareModal.js';
+import { getLocalBookRecord } from './localStore.js';
 
 const headerEl = document.getElementById('reader-header');
 const titleEl = document.getElementById('reader-title');
@@ -23,6 +24,9 @@ const shareModal = createShareModal();
 
 let currentBook = null;
 let currentTheme = 'parchment';
+let currentPdfSource = null;
+let currentPdfData = null;
+let currentShareUrl = window.location.href.split('&embed=1')[0].split('?embed=1')[0];
 let viewer = null;
 
 function applyHeaderTheme(theme) {
@@ -31,63 +35,95 @@ function applyHeaderTheme(theme) {
   themeLabelEl.textContent = theme;
 }
 
-if (!bookId) {
+function mountReader(book, pdfSource, pdfData = null) {
+  currentBook = book;
+  currentTheme = book.theme || 'parchment';
+  currentPdfSource = pdfSource;
+  currentPdfData = pdfData;
+
+  document.title = `${book.title} — Folio Flipbook`;
+  titleEl.textContent = book.title;
+  if (book.author) {
+    authorEl.textContent = `by ${book.author}`;
+    authorEl.classList.remove('hidden');
+  }
+
+  if (typeof pdfSource === 'string') {
+    downloadLink.href = book.id === 'external' ? pdfSource : `/api/books/${book.id}/download`;
+  } else {
+    downloadLink.classList.add('hidden');
+  }
+
+  applyHeaderTheme(currentTheme);
+
+  viewer = createFlipbookViewer(stageMain, {
+    book,
+    pdfSource,
+    theme: currentTheme,
+    hardCover: book.hardCover,
+    soundEnabled: book.soundEnabled,
+    onPageCountDetected: (count) => {
+      if (book.id !== 'external' && !book.localOnly && book.pageCount !== count) {
+        fetch(`/api/books/${book.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pageCount: count }),
+        }).catch(() => {});
+      }
+    },
+  });
+}
+
+function showNotFound(message) {
+  titleEl.textContent = 'Unavailable';
   stageMain.innerHTML = `
     <div class="empty-state">
       <h2 style="font-family:var(--font-serif);margin:0 0 8px;">Flipbook Not Found</h2>
-      <p style="font-size:13px;color:var(--ink-muted);margin:0 0 18px;">Invalid flipbook link.</p>
+      <p style="font-size:13px;color:var(--ink-muted);margin:0 0 18px;">${message}</p>
       <a href="/" class="btn btn-primary">Create a New Flipbook</a>
     </div>
   `;
+}
+
+if (bookId === 'external' && params.get('src')) {
+  const srcUrl = params.get('src');
+  const externalBook = {
+    id: 'external',
+    title: params.get('title') || 'Shared PDF Book',
+    author: params.get('author') || '',
+    theme: ['parchment', 'studio', 'midnight'].includes(params.get('theme')) ? params.get('theme') : 'parchment',
+    hardCover: params.get('hardCover') !== '0',
+    soundEnabled: true,
+    externalSrc: srcUrl,
+  };
+  const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(srcUrl)}`;
+  mountReader(externalBook, proxyUrl);
+} else if (!bookId) {
+  showNotFound('Invalid flipbook link.');
 } else {
-  fetch(`/api/books/${bookId}?trackView=1`)
-    .then(async (res) => {
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Flipbook not found.');
+  (async () => {
+    try {
+      const res = await fetch(`/api/books/${bookId}?trackView=1`);
+      if (res.ok) {
+        const data = await res.json();
+        const localRec = await getLocalBookRecord(bookId);
+        // Prefer server PDF URL; if server PDF is missing later, fallback handled by local cache if available
+        mountReader(data.book, `/api/books/${data.book.id}/pdf`, localRec?.pdfData || null);
+        return;
       }
-      return res.json();
-    })
-    .then((data) => {
-      const book = data.book;
-      currentBook = book;
-      currentTheme = book.theme || 'parchment';
 
-      document.title = `${book.title} — Folio Flipbook`;
-      titleEl.textContent = book.title;
-      if (book.author) {
-        authorEl.textContent = `by ${book.author}`;
-        authorEl.classList.remove('hidden');
+      const localRec = await getLocalBookRecord(bookId);
+      if (localRec?.meta && localRec?.pdfData) {
+        mountReader(localRec.meta, new Uint8Array(localRec.pdfData.slice(0)), localRec.pdfData);
+        return;
       }
-      downloadLink.href = `/api/books/${book.id}/download`;
-      applyHeaderTheme(currentTheme);
 
-      viewer = createFlipbookViewer(stageMain, {
-        book,
-        theme: currentTheme,
-        hardCover: book.hardCover,
-        soundEnabled: book.soundEnabled,
-        onPageCountDetected: (count) => {
-          if (book.pageCount !== count) {
-            fetch(`/api/books/${book.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pageCount: count }),
-            }).catch(() => {});
-          }
-        },
-      });
-    })
-    .catch((err) => {
-      titleEl.textContent = 'Unavailable';
-      stageMain.innerHTML = `
-        <div class="empty-state">
-          <h2 style="font-family:var(--font-serif);margin:0 0 8px;">Flipbook Not Found</h2>
-          <p style="font-size:13px;color:var(--ink-muted);margin:0 0 18px;">${err.message}</p>
-          <a href="/" class="btn btn-primary">Create a New Flipbook</a>
-        </div>
-      `;
-    });
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || 'This flipbook link may have expired or been removed.');
+    } catch (err) {
+      showNotFound(err.message || 'Could not load this flipbook.');
+    }
+  })();
 }
 
 themeBtn.addEventListener('click', () => {
@@ -100,7 +136,7 @@ themeBtn.addEventListener('click', () => {
 copyBtn.addEventListener('click', async () => {
   if (!bookId) return;
   try {
-    await navigator.clipboard.writeText(`${window.location.origin}/book/${bookId}`);
+    await navigator.clipboard.writeText(currentShareUrl);
     copyBtn.textContent = 'Copied!';
     setTimeout(() => {
       copyBtn.textContent = 'Copy Link';
@@ -112,6 +148,10 @@ copyBtn.addEventListener('click', async () => {
 
 shareBtn.addEventListener('click', () => {
   if (currentBook) {
-    shareModal.open(currentBook);
+    shareModal.open(currentBook, {
+      shareUrl: currentShareUrl,
+      pdfSrc: typeof currentPdfSource === 'string' ? currentPdfSource : undefined,
+      pdfData: currentPdfData || undefined,
+    });
   }
 });

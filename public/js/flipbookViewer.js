@@ -587,7 +587,9 @@ export function createFlipbookViewer(container, options = {}) {
     state.stageHeight = Math.floor(initRect.height);
   }
 
-  loadPdfDocument(`/api/books/${state.book.id}/pdf`)
+  const pdfSource = options.pdfSource || `/api/books/${state.book.id}/pdf`;
+
+  loadPdfDocument(pdfSource)
     .then((pdf) => {
       if (state.destroyed) {
         pdf.doc.destroy().catch(() => {});

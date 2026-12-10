@@ -32,12 +32,13 @@ async function resolveOutlineItems(doc, items) {
   return entries;
 }
 
-export async function loadPdfDocument(url) {
-  const loadingTask = pdfjsLib.getDocument({
-    url,
-    cMapPacked: true,
-    enableXfa: false,
-  });
+export async function loadPdfDocument(source) {
+  const docParams =
+    typeof source === 'string'
+      ? { url: source, cMapPacked: true, enableXfa: false }
+      : { data: source, cMapPacked: true, enableXfa: false };
+
+  const loadingTask = pdfjsLib.getDocument(docParams);
 
   const doc = await loadingTask.promise;
   const numPages = doc.numPages;

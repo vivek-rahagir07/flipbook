@@ -1,4 +1,5 @@
 import { escapeHtml, formatFileSize } from './pdfRenderer.js';
+import { deleteLocalBook, listLocalBookMetas } from './localStore.js';
 
 const navBadge = document.getElementById('nav-book-count');
 const searchInput = document.getElementById('library-search');
@@ -39,11 +40,7 @@ function renderBooks() {
               : 'Try adjusting your search query.'
           }
         </p>
-        ${
-          allBooks.length === 0
-            ? '<a href="/" class="btn btn-dark">+ Upload a Book PDF</a>'
-            : ''
-        }
+        ${allBooks.length === 0 ? '<a href="/" class="btn btn-dark">+ Upload a Book PDF</a>' : ''}
       </div>
     `;
     return;
@@ -71,7 +68,7 @@ function renderBooks() {
         </div>
         <h2 class="book-card-title">${escapeHtml(book.title)}</h2>
         ${book.author ? `<p style="margin:0;font-size:12px;color:var(--ink-muted);">by ${escapeHtml(book.author)}</p>` : ''}
-        <div class="book-card-meta">${pagesText} · ${formatFileSize(book.fileSize)}</div>
+        <div class="book-card-meta">${pagesText} · ${formatFileSize(book.fileSize)}${book.localOnly ? ' · Browser Only' : ''}</div>
 
         <div class="book-url-pill">
           <span>/book/${escapeHtml(book.id)}</span>
@@ -103,12 +100,11 @@ function renderBooks() {
 
     const deleteBtn = card.querySelector('.delete-book-btn');
     deleteBtn.addEventListener('click', async () => {
-      const res = await fetch(`/api/books/${book.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        allBooks = allBooks.filter((b) => b.id !== book.id);
-        updateBadge(allBooks.length);
-        renderBooks();
-      }
+      await fetch(`/api/books/${book.id}`, { method: 'DELETE' }).catch(() => {});
+      await deleteLocalBook(book.id);
+      allBooks = allBooks.filter((b) => b.id !== book.id);
+      updateBadge(allBooks.length);
+      renderBooks();
     });
 
     grid.appendChild(card);
@@ -120,14 +116,19 @@ function renderBooks() {
 
 searchInput.addEventListener('input', renderBooks);
 
-fetch('/api/books')
-  .then((r) => r.json())
-  .then((data) => {
-    allBooks = Array.isArray(data.books) ? data.books : [];
-    updateBadge(allBooks.length);
-    renderBooks();
-  })
-  .catch(() => {
-    allBooks = [];
-    renderBooks();
-  });
+Promise.all([
+  fetch('/api/books')
+    .then((r) => r.json())
+    .then((d) => (Array.isArray(d.books) ? d.books : []))
+    .catch(() => []),
+  listLocalBookMetas(),
+]).then(([serverBooks, localBooks]) => {
+  const byId = new Map();
+  for (const b of localBooks) byId.set(b.id, b);
+  for (const b of serverBooks) byId.set(b.id, b);
+  allBooks = Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  updateBadge(allBooks.length);
+  renderBooks();
+});

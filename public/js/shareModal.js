@@ -1,4 +1,5 @@
 import { escapeHtml } from './pdfRenderer.js';
+import { downloadPortableFlipbookHtml } from './portableExport.js';
 
 export function createShareModal() {
   const modal = document.createElement('div');
@@ -37,8 +38,10 @@ export function createShareModal() {
           </div>
         </div>
 
-        <div class="modal-footer">
-          <span>Anyone with the link can read this flipbook.</span>
+        <div class="modal-footer" style="flex-wrap:wrap;gap:10px;">
+          <button type="button" id="share-modal-portable-btn" class="btn btn-dark" style="padding:7px 13px;">
+            Download Portable Flipbook (.html)
+          </button>
           <a id="share-modal-pdf-dl" style="font-weight:600;color:var(--ink-primary);">Download Original PDF</a>
         </div>
       </div>
@@ -56,7 +59,10 @@ export function createShareModal() {
   const pdfDlEl = modal.querySelector('#share-modal-pdf-dl');
   const copyUrlBtn = modal.querySelector('#share-modal-copy-url');
   const copyEmbedBtn = modal.querySelector('#share-modal-copy-embed');
+  const portableBtn = modal.querySelector('#share-modal-portable-btn');
   const closeBtn = modal.querySelector('#share-modal-close');
+
+  let activeContext = null;
 
   const close = () => modal.classList.add('hidden');
 
@@ -91,20 +97,42 @@ export function createShareModal() {
     }
   });
 
+  portableBtn.addEventListener('click', async () => {
+    if (!activeContext) return;
+    const prev = portableBtn.textContent;
+    portableBtn.disabled = true;
+    portableBtn.textContent = 'Bundling HTML…';
+    try {
+      await downloadPortableFlipbookHtml(activeContext.book, activeContext);
+    } catch (err) {
+      alert(err.message || 'Could not export portable HTML.');
+    } finally {
+      portableBtn.disabled = false;
+      portableBtn.textContent = prev;
+    }
+  });
+
   return {
-    open(book) {
-      const shareUrl = `${window.location.origin}/book/${book.id}`;
-      const embedUrl = `${shareUrl}?embed=1`;
+    open(book, opts = {}) {
+      activeContext = { book, pdfSrc: opts.pdfSrc, pdfData: opts.pdfData };
+      const shareUrl = opts.shareUrl || `${window.location.origin}/book/${book.id}`;
+      const embedSep = shareUrl.includes('?') ? '&' : '?';
+      const embedUrl = `${shareUrl}${embedSep}embed=1`;
       const embedCode = `<iframe src="${embedUrl}" width="100%" height="640" style="border:none;border-radius:12px;" allowfullscreen loading="lazy" title="${escapeHtml(book.title)}"></iframe>`;
+
+      const qrApiUrl =
+        book.id === 'external'
+          ? `/api/books/external/qr?target=${encodeURIComponent(shareUrl)}`
+          : `/api/books/${book.id}/qr`;
 
       subtitleEl.textContent = book.title;
       urlInput.value = shareUrl;
       embedInput.value = embedCode;
       openLinkEl.href = shareUrl;
-      qrImgEl.src = `/api/books/${book.id}/qr`;
-      qrDlEl.href = `/api/books/${book.id}/qr`;
+      qrImgEl.src = qrApiUrl;
+      qrDlEl.href = qrApiUrl;
       qrDlEl.download = `${book.id}-qr.png`;
-      pdfDlEl.href = `/api/books/${book.id}/download`;
+      pdfDlEl.href = opts.pdfSrc || `/api/books/${book.id}/download`;
       modal.classList.remove('hidden');
     },
     close,

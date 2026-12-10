@@ -1,10 +1,15 @@
 import express from 'express';
 import multer from 'multer';
 import QRCode from 'qrcode';
+import { put as blobPut, list as blobList, del as blobDel } from '@vercel/blob';
+import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createSampleBookPdfBuffer } from './samplePdf.js';
 
@@ -13,6 +18,7 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const IS_VERCEL = Boolean(process.env.VERCEL);
+const HAS_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 const STORAGE_DIR = IS_VERCEL ? path.join('/tmp', 'folio-storage') : path.join(ROOT_DIR, 'storage');
 const PDF_DIR = path.join(STORAGE_DIR, 'pdfs');
 const TMP_DIR = path.join(STORAGE_DIR, 'tmp');
@@ -32,7 +38,7 @@ function ensureStorage() {
 
 let writeQueue = Promise.resolve();
 
-async function readBooksDb() {
+async function readLocalBooksDb() {
   await ensureStorage();
   try {
     const raw = await fsp.readFile(BOOKS_DB_PATH, 'utf8');
@@ -44,7 +50,7 @@ async function readBooksDb() {
   }
 }
 
-function writeBooksDb(books) {
+function writeLocalBooksDb(books) {
   const payload = JSON.stringify(books, null, 2);
   writeQueue = writeQueue.then(async () => {
     await ensureStorage();
@@ -53,6 +59,54 @@ function writeBooksDb(books) {
     await fsp.rename(tmpPath, BOOKS_DB_PATH);
   });
   return writeQueue;
+}
+
+// Blob-backed metadata helpers (when BLOB_READ_WRITE_TOKEN is configured)
+async function getBlobBook(id) {
+  const { blobs } = await blobList({ prefix: `meta/${id}.json`, limit: 5 });
+  const match = blobs.find((b) => b.pathname === `meta/${id}.json`);
+  if (!match) return null;
+  const res = await fetch(match.url, { cache: 'no-store' });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+async function saveBlobBook(book) {
+  await blobPut(`meta/${book.id}.json`, JSON.stringify(book), {
+    access: 'public',
+    contentType: 'application/json',
+    allowOverwrite: true,
+    addRandomSuffix: false,
+  });
+}
+
+async function listBlobBooks() {
+  const { blobs } = await blobList({ prefix: 'meta/', limit: 200 });
+  const results = await Promise.all(
+    blobs
+      .filter((b) => b.pathname.endsWith('.json'))
+      .map(async (b) => {
+        try {
+          const r = await fetch(b.url, { cache: 'no-store' });
+          if (!r.ok) return null;
+          return r.json();
+        } catch {
+          return null;
+        }
+      })
+  );
+  return results.filter(Boolean);
+}
+
+async function deleteBlobBook(id) {
+  const targets = [];
+  const metaList = await blobList({ prefix: `meta/${id}.json`, limit: 5 });
+  for (const b of metaList.blobs) targets.push(b.url);
+  const pdfList = await blobList({ prefix: `pdfs/${id}.pdf`, limit: 5 });
+  for (const b of pdfList.blobs) targets.push(b.url);
+  if (targets.length > 0) {
+    await blobDel(targets);
+  }
 }
 
 function slugifyTitle(input) {
@@ -119,6 +173,84 @@ function normalizeTheme(theme) {
   return ['parchment', 'studio', 'midnight'].includes(theme) ? theme : 'parchment';
 }
 
+// SSRF protection for /api/proxy-pdf
+function isPrivateOrBlockedIp(ip) {
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
+      return true;
+    }
+    if (lower.startsWith('::ffff:')) {
+      return isPrivateOrBlockedIp(lower.slice(7));
+    }
+    return false;
+  }
+  return true;
+}
+
+function normalizeExternalPdfUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  // Google Drive share link -> direct download URL
+  const driveMatch = parsed.hostname === 'drive.google.com' && parsed.pathname.match(/\/file\/d\/([^/]+)/);
+  if (driveMatch) {
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveMatch[1])}`;
+  }
+
+  // Dropbox share link -> direct download
+  if (parsed.hostname.endsWith('dropbox.com')) {
+    parsed.searchParams.set('dl', '1');
+    return parsed.toString();
+  }
+
+  // GitHub blob page -> raw.githubusercontent.com
+  if (parsed.hostname === 'github.com') {
+    const ghMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+    if (ghMatch) {
+      return `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}`;
+    }
+  }
+
+  return parsed.toString();
+}
+
+async function assertPublicHost(urlStr) {
+  const parsed = new URL(urlStr);
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Private hostnames are not allowed.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) throw new Error('Private IP addresses are not allowed.');
+    return;
+  }
+  const records = await dns.lookup(host, { all: true });
+  if (!records.length) throw new Error('Could not resolve host.');
+  for (const rec of records) {
+    if (isPrivateOrBlockedIp(rec.address)) {
+      throw new Error('Target resolves to a private IP address.');
+    }
+  }
+}
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: async (_req, _file, cb) => {
@@ -151,7 +283,6 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
 
-// Static assets & vendor bundles (served by Express locally; by Vercel CDN in prod)
 app.use('/vendor/pdfjs', express.static(path.join(PUBLIC_DIR, 'vendor/pdfjs')));
 app.use('/vendor/page-flip', express.static(path.join(PUBLIC_DIR, 'vendor/page-flip')));
 app.use(express.static(PUBLIC_DIR));
@@ -160,12 +291,113 @@ app.use('/book', express.static(PUBLIC_DIR));
 
 app.get('/api/health', (_req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.json({ ok: true, isVercel: IS_VERCEL });
+  res.json({ ok: true, isVercel: IS_VERCEL, hasBlob: HAS_BLOB });
+});
+
+// Direct client-to-Vercel-Blob token endpoint (bypasses 4.5 MB serverless payload limit when BLOB_READ_WRITE_TOKEN is set)
+app.post('/api/blob/token', async (req, res, next) => {
+  try {
+    if (!HAS_BLOB) {
+      return res.status(400).json({ error: 'Vercel Blob is not configured.' });
+    }
+    const title = String(req.body?.title || 'book').trim();
+    const id = generateBookId(title);
+    const pathname = `pdfs/${id}.pdf`;
+
+    const clientToken = await generateClientTokenFromReadWriteToken({
+      pathname,
+      allowedContentTypes: ['application/pdf'],
+      maximumSizeInBytes: 100 * 1024 * 1024,
+      allowOverwrite: true,
+      addRandomSuffix: false,
+    });
+
+    res.json({ id, pathname, clientToken });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Register metadata after a direct browser-to-Blob upload
+app.post('/api/books/register', async (req, res, next) => {
+  try {
+    if (!HAS_BLOB) {
+      return res.status(400).json({ error: 'Vercel Blob is not configured.' });
+    }
+    const { id, title, author, originalFilename, fileSize, theme, hardCover, pdfUrl } = req.body || {};
+    if (!isValidId(id) || typeof pdfUrl !== 'string' || !pdfUrl.startsWith('https://')) {
+      return res.status(400).json({ error: 'Invalid registration payload.' });
+    }
+
+    const book = {
+      id,
+      title: String(title || 'Untitled Book').trim().slice(0, 140) || 'Untitled Book',
+      author: String(author || '').trim().slice(0, 100),
+      originalFilename: String(originalFilename || `${id}.pdf`).slice(0, 180),
+      fileSize: Number(fileSize) || 0,
+      pageCount: null,
+      theme: normalizeTheme(theme),
+      hardCover: hardCover !== false,
+      soundEnabled: true,
+      pdfUrl,
+      createdAt: new Date().toISOString(),
+      views: 0,
+      isSample: false,
+    };
+
+    await saveBlobBook(book);
+    res.status(201).json({ book, sharePath: `/book/${book.id}` });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Proxy external public PDF URLs with SSRF guard so /book/external?src=... works globally with zero storage
+app.get('/api/proxy-pdf', async (req, res) => {
+  try {
+    const normalized = normalizeExternalPdfUrl(req.query.url);
+    if (!normalized) {
+      return res.status(400).json({ error: 'Please provide a valid http(s) PDF URL.' });
+    }
+    await assertPublicHost(normalized);
+
+    const upstream = await fetch(normalized, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000),
+      headers: { Accept: 'application/pdf,*/*' },
+    });
+
+    if (!upstream.ok || !upstream.body) {
+      return res.status(502).json({ error: `Remote server returned HTTP ${upstream.status}.` });
+    }
+
+    const contentLength = Number(upstream.headers.get('content-length') || 0);
+    if (contentLength > 60 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Remote PDF exceeds the 60 MB proxy limit.' });
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'public, max-age=1800');
+    if (contentLength > 0) {
+      res.setHeader('Content-Length', String(contentLength));
+    }
+
+    const nodeStream = Readable.fromWeb(upstream.body);
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
+    nodeStream.pipe(res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(400).json({ error: err.message || 'Could not fetch remote PDF.' });
+    }
+  }
 });
 
 app.get('/api/books', async (_req, res, next) => {
   try {
-    const books = await readBooksDb();
+    const books = HAS_BLOB ? await listBlobBooks() : await readLocalBooksDb();
     books.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     res.json({ books });
   } catch (err) {
@@ -175,16 +407,27 @@ app.get('/api/books', async (_req, res, next) => {
 
 app.post('/api/books/sample', async (_req, res, next) => {
   try {
-    await ensureStorage();
     const id = generateBookId('The Architecture of the Turned Page');
     const pdfBuffer = createSampleBookPdfBuffer();
-    const targetPath = resolvePdfPath(id);
-    await fsp.writeFile(targetPath, pdfBuffer);
-
     const book = buildSampleBookMeta(id);
-    const books = await readBooksDb();
-    books.push(book);
-    await writeBooksDb(books);
+
+    if (HAS_BLOB) {
+      const pdfBlob = await blobPut(`pdfs/${id}.pdf`, pdfBuffer, {
+        access: 'public',
+        contentType: 'application/pdf',
+        allowOverwrite: true,
+        addRandomSuffix: false,
+      });
+      book.pdfUrl = pdfBlob.url;
+      await saveBlobBook(book);
+    } else {
+      await ensureStorage();
+      const targetPath = resolvePdfPath(id);
+      await fsp.writeFile(targetPath, pdfBuffer);
+      const books = await readLocalBooksDb();
+      books.push(book);
+      await writeLocalBooksDb(books);
+    }
 
     res.status(201).json({
       book,
@@ -214,10 +457,7 @@ app.post('/api/books', upload.single('file'), async (req, res, next) => {
     const author = String(req.body?.author || '').trim().slice(0, 100);
     const theme = normalizeTheme(req.body?.theme);
     const hardCover = req.body?.hardCover === 'false' ? false : true;
-
     const id = generateBookId(title);
-    const targetPath = resolvePdfPath(id);
-    await fsp.rename(tempPath, targetPath);
 
     const book = {
       id,
@@ -234,9 +474,24 @@ app.post('/api/books', upload.single('file'), async (req, res, next) => {
       isSample: false,
     };
 
-    const books = await readBooksDb();
-    books.push(book);
-    await writeBooksDb(books);
+    if (HAS_BLOB) {
+      const pdfBytes = await fsp.readFile(tempPath);
+      await fsp.unlink(tempPath).catch(() => {});
+      const pdfBlob = await blobPut(`pdfs/${id}.pdf`, pdfBytes, {
+        access: 'public',
+        contentType: 'application/pdf',
+        allowOverwrite: true,
+        addRandomSuffix: false,
+      });
+      book.pdfUrl = pdfBlob.url;
+      await saveBlobBook(book);
+    } else {
+      const targetPath = resolvePdfPath(id);
+      await fsp.rename(tempPath, targetPath);
+      const books = await readLocalBooksDb();
+      books.push(book);
+      await writeLocalBooksDb(books);
+    }
 
     res.status(201).json({
       book,
@@ -257,24 +512,34 @@ app.get('/api/books/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
-    const books = await readBooksDb();
-    let index = books.findIndex((b) => b.id === id);
-
-    // Ensure sample flipbooks remain resolvable across ephemeral Vercel instances
-    if (index === -1 && isSampleBookId(id)) {
-      const sample = buildSampleBookMeta(id);
-      books.push(sample);
-      await writeBooksDb(books);
-      index = books.length - 1;
+    if (HAS_BLOB) {
+      let book = await getBlobBook(id);
+      if (!book && isSampleBookId(id)) {
+        book = buildSampleBookMeta(id);
+        await saveBlobBook(book);
+      }
+      if (!book) return res.status(404).json({ error: 'Flipbook not found.' });
+      if (req.query.trackView === '1') {
+        book.views = (book.views || 0) + 1;
+        await saveBlobBook(book);
+      }
+      return res.json({ book });
     }
 
+    const books = await readLocalBooksDb();
+    let index = books.findIndex((b) => b.id === id);
+    if (index === -1 && isSampleBookId(id)) {
+      books.push(buildSampleBookMeta(id));
+      await writeLocalBooksDb(books);
+      index = books.length - 1;
+    }
     if (index === -1) {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
     if (req.query.trackView === '1') {
       books[index].views = (books[index].views || 0) + 1;
-      await writeBooksDb(books);
+      await writeLocalBooksDb(books);
     }
 
     res.json({ book: books[index] });
@@ -290,7 +555,41 @@ app.patch('/api/books/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
-    const books = await readBooksDb();
+    const updates = req.body || {};
+    const applyUpdates = (current) => {
+      if (typeof updates.title === 'string' && updates.title.trim()) {
+        current.title = updates.title.trim().slice(0, 140);
+      }
+      if (typeof updates.author === 'string') {
+        current.author = updates.author.trim().slice(0, 100);
+      }
+      if (typeof updates.theme === 'string') {
+        current.theme = normalizeTheme(updates.theme);
+      }
+      if (typeof updates.hardCover === 'boolean') {
+        current.hardCover = updates.hardCover;
+      }
+      if (typeof updates.soundEnabled === 'boolean') {
+        current.soundEnabled = updates.soundEnabled;
+      }
+      if (typeof updates.pageCount === 'number' && Number.isInteger(updates.pageCount) && updates.pageCount > 0) {
+        current.pageCount = updates.pageCount;
+      }
+      return current;
+    };
+
+    if (HAS_BLOB) {
+      let current = await getBlobBook(id);
+      if (!current && isSampleBookId(id)) {
+        current = buildSampleBookMeta(id);
+      }
+      if (!current) return res.status(404).json({ error: 'Flipbook not found.' });
+      applyUpdates(current);
+      await saveBlobBook(current);
+      return res.json({ book: current });
+    }
+
+    const books = await readLocalBooksDb();
     let index = books.findIndex((b) => b.id === id);
     if (index === -1 && isSampleBookId(id)) {
       books.push(buildSampleBookMeta(id));
@@ -300,31 +599,9 @@ app.patch('/api/books/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
-    const current = books[index];
-    const updates = req.body || {};
-
-    if (typeof updates.title === 'string' && updates.title.trim()) {
-      current.title = updates.title.trim().slice(0, 140);
-    }
-    if (typeof updates.author === 'string') {
-      current.author = updates.author.trim().slice(0, 100);
-    }
-    if (typeof updates.theme === 'string') {
-      current.theme = normalizeTheme(updates.theme);
-    }
-    if (typeof updates.hardCover === 'boolean') {
-      current.hardCover = updates.hardCover;
-    }
-    if (typeof updates.soundEnabled === 'boolean') {
-      current.soundEnabled = updates.soundEnabled;
-    }
-    if (typeof updates.pageCount === 'number' && Number.isInteger(updates.pageCount) && updates.pageCount > 0) {
-      current.pageCount = updates.pageCount;
-    }
-
-    books[index] = current;
-    await writeBooksDb(books);
-    res.json({ book: current });
+    books[index] = applyUpdates(books[index]);
+    await writeLocalBooksDb(books);
+    res.json({ book: books[index] });
   } catch (err) {
     next(err);
   }
@@ -337,14 +614,19 @@ app.delete('/api/books/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
-    const books = await readBooksDb();
+    if (HAS_BLOB) {
+      await deleteBlobBook(id);
+      return res.json({ deleted: true });
+    }
+
+    const books = await readLocalBooksDb();
     const index = books.findIndex((b) => b.id === id);
     if (index === -1) {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
     books.splice(index, 1);
-    await writeBooksDb(books);
+    await writeLocalBooksDb(books);
 
     const pdfPath = resolvePdfPath(id);
     if (pdfPath) {
@@ -360,6 +642,14 @@ app.delete('/api/books/:id', async (req, res, next) => {
 app.get('/api/books/:id/pdf', async (req, res, next) => {
   try {
     const { id } = req.params;
+
+    if (HAS_BLOB) {
+      const book = await getBlobBook(id);
+      if (book?.pdfUrl) {
+        return res.redirect(302, book.pdfUrl);
+      }
+    }
+
     const pdfPath = resolvePdfPath(id);
     if (pdfPath && fs.existsSync(pdfPath)) {
       res.setHeader('Content-Type', 'application/pdf');
@@ -383,8 +673,16 @@ app.get('/api/books/:id/pdf', async (req, res, next) => {
 app.get('/api/books/:id/download', async (req, res, next) => {
   try {
     const { id } = req.params;
+
+    if (HAS_BLOB) {
+      const book = await getBlobBook(id);
+      if (book?.pdfUrl) {
+        return res.redirect(302, `${book.pdfUrl}?download=1`);
+      }
+    }
+
     const pdfPath = resolvePdfPath(id);
-    const books = await readBooksDb();
+    const books = await readLocalBooksDb();
     const book = books.find((b) => b.id === id);
     const filename = (book?.originalFilename || `${id}.pdf`).replace(/["\r\n]/g, '');
 
@@ -408,12 +706,11 @@ app.get('/api/books/:id/download', async (req, res, next) => {
 app.get('/api/books/:id/qr', async (req, res, next) => {
   try {
     const { id } = req.params;
-    if (!isValidId(id)) {
-      return res.status(404).json({ error: 'Flipbook not found.' });
-    }
-    const protocol = req.protocol || 'https';
-    const host = req.get('host') || `localhost:${PORT}`;
-    const targetUrl = `${protocol}://${host}/book/${id}`;
+    const targetUrl =
+      id === 'external' && typeof req.query.target === 'string'
+        ? req.query.target
+        : `${req.protocol || 'https'}://${req.get('host') || `localhost:${PORT}`}/book/${id}`;
+
     const pngBuffer = await QRCode.toBuffer(targetUrl, {
       width: 280,
       margin: 2,
@@ -430,7 +727,7 @@ app.get('/api/books/:id/qr', async (req, res, next) => {
 app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      const limitLabel = IS_VERCEL ? '4.4 MB on Vercel Serverless' : '100 MB';
+      const limitLabel = IS_VERCEL ? '4.4 MB without Vercel Blob' : '100 MB';
       return res.status(413).json({ error: `PDF exceeds the ${limitLabel} upload limit.` });
     }
     return res.status(400).json({ error: err.message });

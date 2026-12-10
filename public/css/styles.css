@@ -334,6 +334,54 @@ body.studio-active {
   gap: 20px;
 }
 
+.source-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 13px;
+  background: #ede6d8;
+}
+
+.source-tab {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: #5b5449;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.source-tab.active {
+  background: #fff;
+  color: var(--ink-primary);
+  box-shadow: 0 2px 6px rgba(26, 25, 23, 0.08);
+}
+
+.url-panel {
+  border: 1px solid #d8d0c0;
+  border-radius: 18px;
+  padding: 22px;
+  background: rgba(255, 255, 255, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vercel-hint {
+  margin-top: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(184, 82, 46, 0.09);
+  border: 1px solid rgba(184, 82, 46, 0.25);
+  font-size: 11.5px;
+  color: #5a382b;
+  line-height: 1.45;
+}
+
 .dropzone {
   border: 2px dashed var(--border-strong);
   border-radius: 18px;

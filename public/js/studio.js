@@ -163,6 +163,12 @@ uploadForm.addEventListener('submit', (e) => {
     submitUploadBtn.textContent = 'Generate Flipbook & Export Link';
     progressWrap.classList.add('hidden');
 
+    if (xhr.status === 413) {
+      submitUploadBtn.disabled = false;
+      showError('This PDF exceeds Vercel’s 4.5 MB serverless upload limit. Please use a PDF under 4.5 MB, or run locally (npm start) for books up to 100 MB.');
+      return;
+    }
+
     try {
       const res = JSON.parse(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300 && res.book) {

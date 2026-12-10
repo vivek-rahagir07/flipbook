@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "outputDirectory": "public",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/studio/:id", "destination": "/index.html" },
+    { "source": "/book/:id", "destination": "/book.html" },
+    { "source": "/library", "destination": "/library.html" }
+  ]
+}

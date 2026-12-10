@@ -10,7 +10,12 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css" />
+    <link rel="stylesheet" href="/css/styles.css" id="main-stylesheet" />
+    <script>
+      if (window.location.protocol === 'file:') {
+        document.getElementById('main-stylesheet').href = 'css/styles.css';
+      }
+    </script>
   </head>
   <body>
     <div id="file-mode-banner" class="file-mode-banner hidden">

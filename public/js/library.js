@@ -1,5 +1,6 @@
 import { escapeHtml, formatFileSize } from './pdfRenderer.js';
 import { deleteLocalBook, listLocalBookMetas } from './localStore.js';
+import { copyTextReliably } from './clipboard.js';
 
 const navBadge = document.getElementById('nav-book-count');
 const searchInput = document.getElementById('library-search');
@@ -91,14 +92,12 @@ function renderBooks() {
 
     const copyBtn = card.querySelector('.copy-book-btn');
     copyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(fullShareUrl);
+      const ok = await copyTextReliably(fullShareUrl);
+      if (ok) {
         copyBtn.textContent = 'Copied!';
         setTimeout(() => {
           copyBtn.textContent = 'Copy';
         }, 1600);
-      } catch {
-        // Ignore
       }
     });
 

@@ -1,6 +1,7 @@
 import { createFlipbookViewer } from './flipbookViewer.js';
 import { createShareModal } from './shareModal.js';
 import { getLocalBookRecord } from './localStore.js';
+import { copyTextReliably } from './clipboard.js';
 
 const headerEl = document.getElementById('reader-header');
 const titleEl = document.getElementById('reader-title');
@@ -35,7 +36,7 @@ function applyHeaderTheme(theme) {
   themeLabelEl.textContent = theme;
 }
 
-function mountReader(book, pdfSource, pdfData = null) {
+function mountReader(book, pdfSource, pdfData = null, fallbackPdfSource = null) {
   currentBook = book;
   currentTheme = book.theme || 'parchment';
   currentPdfSource = pdfSource;
@@ -59,6 +60,7 @@ function mountReader(book, pdfSource, pdfData = null) {
   viewer = createFlipbookViewer(stageMain, {
     book,
     pdfSource,
+    fallbackPdfSource,
     theme: currentTheme,
     hardCover: book.hardCover,
     soundEnabled: book.soundEnabled,
@@ -107,11 +109,14 @@ if (bookId === 'external' && params.get('src')) {
       if (res.ok) {
         const data = await res.json();
         const localRec = await getLocalBookRecord(bookId);
-        const pdfSource =
-          data.book.blobAccess === 'public' && data.book.pdfUrl
-            ? data.book.pdfUrl
-            : `/api/books/${data.book.id}/pdf`;
-        mountReader(data.book, pdfSource, localRec?.pdfData || null);
+        const sameOriginPdf = `/api/books/${data.book.id}/pdf`;
+        const publicBlobUrl =
+          data.book.blobAccess === 'public' && data.book.pdfUrl ? data.book.pdfUrl : null;
+        // Prefer same-origin for <= 4 MB (zero CORS issues on mobile carriers), Blob CDN for > 4 MB
+        const useBlobPrimary = publicBlobUrl && Number(data.book.fileSize || 0) > 4 * 1024 * 1024;
+        const primaryPdf = useBlobPrimary ? publicBlobUrl : sameOriginPdf;
+        const fallbackPdf = useBlobPrimary ? sameOriginPdf : publicBlobUrl;
+        mountReader(data.book, primaryPdf, localRec?.pdfData || null, fallbackPdf);
         return;
       }
 
@@ -138,14 +143,12 @@ themeBtn.addEventListener('click', () => {
 
 copyBtn.addEventListener('click', async () => {
   if (!bookId) return;
-  try {
-    await navigator.clipboard.writeText(currentShareUrl);
+  const ok = await copyTextReliably(currentShareUrl);
+  if (ok) {
     copyBtn.textContent = 'Copied!';
     setTimeout(() => {
       copyBtn.textContent = 'Copy Link';
     }, 1800);
-  } catch {
-    // Ignore
   }
 });
 

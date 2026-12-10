@@ -588,28 +588,41 @@ export function createFlipbookViewer(container, options = {}) {
   }
 
   const pdfSource = options.pdfSource || `/api/books/${state.book.id}/pdf`;
+  const fallbackPdfSource = options.fallbackPdfSource || null;
+
+  function onPdfLoaded(pdf) {
+    if (state.destroyed) {
+      pdf.doc.destroy().catch(() => {});
+      return;
+    }
+    state.loadedPdf = pdf;
+    loadingEl.classList.add('hidden');
+    sidePrevBtn.classList.remove('hidden');
+    sideNextBtn.classList.remove('hidden');
+    tabThumbsBtn.textContent = `Pages (${pdf.numPages})`;
+    mountPageFlip();
+    options.onPageCountDetected?.(pdf.numPages);
+  }
 
   loadPdfDocument(pdfSource)
-    .then((pdf) => {
-      if (state.destroyed) {
-        pdf.doc.destroy().catch(() => {});
-        return;
-      }
-      state.loadedPdf = pdf;
-      loadingEl.classList.add('hidden');
-      sidePrevBtn.classList.remove('hidden');
-      sideNextBtn.classList.remove('hidden');
-      tabThumbsBtn.textContent = `Pages (${pdf.numPages})`;
-      mountPageFlip();
-      options.onPageCountDetected?.(pdf.numPages);
-    })
+    .then(onPdfLoaded)
     .catch(async (err) => {
       if (state.destroyed) return;
+      if (fallbackPdfSource && fallbackPdfSource !== pdfSource) {
+        try {
+          const fallbackPdf = await loadPdfDocument(fallbackPdfSource);
+          onPdfLoaded(fallbackPdf);
+          return;
+        } catch {
+          // Continue to error display
+        }
+      }
       console.error('Failed to load PDF:', err);
       let msg = 'Could not load this PDF document. It may be corrupted or missing.';
-      if (typeof pdfSource === 'string') {
+      const inspectUrl = typeof fallbackPdfSource === 'string' ? fallbackPdfSource : typeof pdfSource === 'string' ? pdfSource : null;
+      if (inspectUrl) {
         try {
-          const check = await fetch(pdfSource);
+          const check = await fetch(inspectUrl);
           if (!check.ok) {
             const payload = await check.json().catch(() => null);
             if (payload?.error) msg = payload.error;

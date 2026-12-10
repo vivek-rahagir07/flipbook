@@ -1,5 +1,6 @@
 import { escapeHtml } from './pdfRenderer.js';
 import { downloadPortableFlipbookHtml } from './portableExport.js';
+import { copyTextReliably, shareLinkNative } from './clipboard.js';
 
 export function createShareModal() {
   const modal = document.createElement('div');
@@ -19,6 +20,7 @@ export function createShareModal() {
           <div class="export-link-row">
             <input type="text" readonly id="share-modal-url" class="mono-url-input" />
             <button type="button" id="share-modal-copy-url" class="btn btn-primary">Copy Link</button>
+            <button type="button" id="share-modal-native-share" class="btn btn-dark hidden">Share&#x2026;</button>
             <a id="share-modal-open" target="_blank" rel="noopener noreferrer" class="btn btn-outline">Open &#x2197;</a>
           </div>
         </div>
@@ -70,6 +72,7 @@ export function createShareModal() {
   const qrDlEl = modal.querySelector('#share-modal-qr-dl');
   const pdfDlEl = modal.querySelector('#share-modal-pdf-dl');
   const copyUrlBtn = modal.querySelector('#share-modal-copy-url');
+  const nativeShareBtn = modal.querySelector('#share-modal-native-share');
   const copyEmbedBtn = modal.querySelector('#share-modal-copy-embed');
   const portableBtn = modal.querySelector('#share-modal-portable-btn');
   const closeBtn = modal.querySelector('#share-modal-close');
@@ -86,39 +89,45 @@ export function createShareModal() {
   pdfUrlInput.addEventListener('focus', () => pdfUrlInput.select());
   embedInput.addEventListener('focus', () => embedInput.select());
 
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    nativeShareBtn.classList.remove('hidden');
+    nativeShareBtn.addEventListener('click', () => {
+      if (!activeContext) return;
+      shareLinkNative({
+        title: activeContext.book.title,
+        text: `Read "${activeContext.book.title}" as an interactive flipbook:`,
+        url: urlInput.value,
+      });
+    });
+  }
+
   copyUrlBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(urlInput.value);
+    const ok = await copyTextReliably(urlInput.value);
+    if (ok) {
       copyUrlBtn.textContent = 'Copied!';
       setTimeout(() => {
         copyUrlBtn.textContent = 'Copy Link';
       }, 1800);
-    } catch {
-      // Ignore
     }
   });
 
   copyPdfUrlBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(pdfUrlInput.value);
+    const ok = await copyTextReliably(pdfUrlInput.value);
+    if (ok) {
       copyPdfUrlBtn.textContent = 'Copied!';
       setTimeout(() => {
         copyPdfUrlBtn.textContent = 'Copy PDF Link';
       }, 1800);
-    } catch {
-      // Ignore
     }
   });
 
   copyEmbedBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(embedInput.value);
+    const ok = await copyTextReliably(embedInput.value);
+    if (ok) {
       copyEmbedBtn.textContent = 'Copied embed!';
       setTimeout(() => {
         copyEmbedBtn.textContent = 'Copy snippet';
       }, 1800);
-    } catch {
-      // Ignore
     }
   });
 

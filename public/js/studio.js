@@ -2,6 +2,7 @@ import { createFlipbookViewer } from './flipbookViewer.js';
 import { createShareModal } from './shareModal.js';
 import { formatFileSize } from './pdfRenderer.js';
 import { getLocalBookRecord, saveLocalBook } from './localStore.js';
+import { copyTextReliably } from './clipboard.js';
 
 const navBadge = document.getElementById('nav-book-count');
 const uploadView = document.getElementById('upload-view');
@@ -507,22 +508,28 @@ async function patchActiveBook(patch) {
 }
 
 function renderStudio(book, opts = {}) {
+  const sameOriginPdf = `/api/books/${book.id}/pdf`;
+  const publicBlobUrl = book.blobAccess === 'public' && book.pdfUrl ? book.pdfUrl : null;
+  const useBlobPrimary = publicBlobUrl && Number(book.fileSize || 0) > 4 * 1024 * 1024;
+  const fallbackPdfSource = !opts.pdfSource && publicBlobUrl ? (useBlobPrimary ? sameOriginPdf : publicBlobUrl) : null;
+
   activeBook = book;
   activePdfBuffer = opts.pdfBuffer || null;
   activePdfSource =
     opts.pdfSource ||
-    (book.blobAccess === 'public' && book.pdfUrl
-      ? book.pdfUrl
+    (useBlobPrimary
+      ? publicBlobUrl
       : activePdfBuffer
       ? new Uint8Array(activePdfBuffer.slice(0))
-      : `/api/books/${book.id}/pdf`);
+      : sameOriginPdf);
   activeShareUrl = opts.shareUrl || `${window.location.origin}/book/${book.id}`;
   activeDirectPdfUrl =
-    typeof activePdfSource === 'string'
+    publicBlobUrl ||
+    (typeof activePdfSource === 'string'
       ? activePdfSource.startsWith('http')
         ? activePdfSource
         : `${window.location.origin}${activePdfSource}`
-      : `${window.location.origin}/api/books/${book.id}/pdf`;
+      : `${window.location.origin}${sameOriginPdf}`);
 
   document.body.classList.add('studio-active');
   uploadView.classList.add('hidden');
@@ -541,7 +548,11 @@ function renderStudio(book, opts = {}) {
   studioBindingBtn.className = book.hardCover ? 'btn btn-dark' : 'btn btn-outline';
   studioBindingBtn.style.padding = '7px 12px';
 
-  // Show helpful storage banner on Vercel when neither Vercel Blob nor Google Drive API is connected
+  const isPreviewHost = /-git-|-viveks-projects-|[a-z0-9]+-[a-z0-9]{9}-[a-z0-9-]+\.vercel\.app$/i.test(
+    window.location.hostname
+  );
+
+  // Show helpful storage / preview-URL banner
   const statusBadge = document.querySelector('#studio-view .status-badge');
   if (book.localOnly) {
     if (statusBadge) statusBadge.textContent = 'Browser Preview Only (Too large for /tmp)';
@@ -559,6 +570,11 @@ function renderStudio(book, opts = {}) {
     vercelHintEl.innerHTML =
       '<strong>Temporary Vercel Mode:</strong> Without Vercel Blob or Google Drive API configured, uploaded PDFs live only in temporary server memory. Connect <strong>Vercel Blob</strong> in Vercel Storage OR add <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, <code>GOOGLE_REFRESH_TOKEN</code> to upload straight to your Google Drive.';
     vercelHintEl.classList.remove('hidden');
+  } else if (isPreviewHost) {
+    if (statusBadge) statusBadge.textContent = 'Vercel Preview Link (Login required for others)';
+    vercelHintEl.innerHTML =
+      '<strong>Heads up:</strong> You are viewing a private Vercel <em>Preview</em> URL. To share links publicly with everyone without a Vercel login prompt, open your main <strong>Production domain</strong> (e.g. <code>flipbook-lk6h.vercel.app</code>) or disable Vercel Authentication in Project Settings &rarr; Deployment Protection.';
+    vercelHintEl.classList.remove('hidden');
   } else {
     if (statusBadge) statusBadge.textContent = 'Exportable Flipbook & Direct PDF Links Ready';
     vercelHintEl.classList.add('hidden');
@@ -572,6 +588,7 @@ function renderStudio(book, opts = {}) {
   activeViewer = createFlipbookViewer(studioViewerMount, {
     book,
     pdfSource: activePdfSource,
+    fallbackPdfSource,
     theme: book.theme,
     hardCover: book.hardCover,
     soundEnabled: book.soundEnabled,
@@ -589,27 +606,23 @@ studioPdfUrl.addEventListener('focus', () => studioPdfUrl.select());
 
 studioCopyBtn.addEventListener('click', async () => {
   if (!activeShareUrl) return;
-  try {
-    await navigator.clipboard.writeText(activeShareUrl);
+  const ok = await copyTextReliably(activeShareUrl);
+  if (ok) {
     studioCopyBtn.textContent = 'Copied!';
     setTimeout(() => {
       studioCopyBtn.textContent = 'Copy Flipbook';
     }, 1800);
-  } catch {
-    // Ignore
   }
 });
 
 studioCopyPdfBtn.addEventListener('click', async () => {
   if (!activeDirectPdfUrl || activeBook?.localOnly) return;
-  try {
-    await navigator.clipboard.writeText(activeDirectPdfUrl);
+  const ok = await copyTextReliably(activeDirectPdfUrl);
+  if (ok) {
     studioCopyPdfBtn.textContent = 'Copied!';
     setTimeout(() => {
       studioCopyPdfBtn.textContent = 'Copy Direct PDF Link';
     }, 1800);
-  } catch {
-    // Ignore
   }
 });
 

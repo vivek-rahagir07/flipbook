@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flipbook Reader — Folio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <div id="file-mode-banner" class="file-mode-banner hidden">
+      <div class="file-mode-inner">
+        <div>
+          <strong>Server Required:</strong> Run <code>npm start</code> and open <code>http://localhost:3000</code> to view flipbooks.
+        </div>
+        <a href="http://localhost:3000" class="btn btn-primary">Open http://localhost:3000 &rarr;</a>
+      </div>
+    </div>
+    <script>
+      if (window.location.protocol === 'file:') {
+        var b = document.getElementById('file-mode-banner');
+        if (b) b.classList.remove('hidden');
+      }
+    </script>
+    <div class="reader-shell" id="reader-shell">
+      <header class="reader-header theme-parchment" id="reader-header">
+        <div class="reader-brand">
+          <a href="/" class="reader-logo" title="Create your own flipbook in Folio">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+            </svg>
+          </a>
+          <div style="min-width:0;">
+            <h1 class="reader-title" id="reader-title">Loading flipbook…</h1>
+            <p class="reader-author hidden" id="reader-author"></p>
+          </div>
+        </div>
+
+        <div class="reader-actions">
+          <button type="button" class="ghost-btn" id="reader-theme-btn" title="Switch reading theme">
+            <span id="reader-theme-label" style="text-transform:capitalize;">Parchment</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="reader-copy-btn">Copy Link</button>
+          <button type="button" class="ghost-btn" id="reader-share-btn" title="Share, Embed &amp; QR Code">Share</button>
+          <a class="ghost-btn" id="reader-download-link" title="Download Original PDF">PDF &#x2193;</a>
+        </div>
+      </header>
+
+      <main class="reader-stage-main" id="reader-stage-main">
+        <div class="fb-loading" style="margin:auto;">
+          <div class="spinner"></div>
+          <div style="font-size:14px;font-weight:600;">Opening flipbook…</div>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="/js/reader.js"></script>
+  </body>
+</html>

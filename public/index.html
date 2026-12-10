@@ -247,12 +247,19 @@
               <span id="studio-saving" class="hidden" style="font-size:11px;color:var(--ink-muted);">Saving…</span>
             </div>
             <div class="export-link-row">
-              <input type="text" readonly id="studio-export-url" class="mono-url-input" />
-              <button type="button" id="studio-copy-btn" class="btn btn-primary">Copy Link</button>
+              <input type="text" readonly id="studio-export-url" class="mono-url-input" aria-label="Exportable flipbook link" />
+              <button type="button" id="studio-copy-btn" class="btn btn-primary">Copy Flipbook</button>
               <a id="studio-open-link" target="_blank" rel="noopener noreferrer" class="btn btn-dark">
                 Open Flipbook &#x2197;
               </a>
               <button type="button" id="studio-share-btn" class="btn btn-outline">Embed, QR &amp; HTML</button>
+            </div>
+            <div class="export-link-row" style="margin-top:6px;">
+              <input type="text" readonly id="studio-pdf-url" class="mono-url-input" aria-label="Direct generated PDF link" />
+              <button type="button" id="studio-copy-pdf-btn" class="btn btn-outline">Copy Direct PDF Link</button>
+              <a id="studio-open-pdf-link" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+                Open PDF &#x2197;
+              </a>
             </div>
             <div class="vercel-hint hidden" id="vercel-storage-hint"></div>
           </div>

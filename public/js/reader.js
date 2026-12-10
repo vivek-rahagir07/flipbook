@@ -18,7 +18,7 @@ if (isEmbed) {
   headerEl.classList.add('hidden');
 }
 
-const match = window.location.pathname.match(/^\/book\/([a-z0-9-]+)$/);
+const match = window.location.pathname.match(/^\/book\/([A-Za-z0-9_-]+)$/);
 const bookId = match ? match[1] : null;
 const shareModal = createShareModal();
 

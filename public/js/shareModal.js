@@ -23,6 +23,15 @@ export function createShareModal() {
           </div>
         </div>
 
+        <div>
+          <label class="mini-label" style="margin-bottom:6px">Direct Generated PDF Link</label>
+          <div class="export-link-row">
+            <input type="text" readonly id="share-modal-pdf-url" class="mono-url-input" />
+            <button type="button" id="share-modal-copy-pdf-url" class="btn btn-outline">Copy PDF Link</button>
+            <a id="share-modal-open-pdf" target="_blank" rel="noopener noreferrer" class="btn btn-outline">Open &#x2197;</a>
+          </div>
+        </div>
+
         <div class="modal-grid">
           <div style="display:flex;flex-direction:column;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -51,6 +60,9 @@ export function createShareModal() {
   document.body.appendChild(modal);
 
   const urlInput = modal.querySelector('#share-modal-url');
+  const pdfUrlInput = modal.querySelector('#share-modal-pdf-url');
+  const copyPdfUrlBtn = modal.querySelector('#share-modal-copy-pdf-url');
+  const openPdfLinkEl = modal.querySelector('#share-modal-open-pdf');
   const embedInput = modal.querySelector('#share-modal-embed');
   const subtitleEl = modal.querySelector('#share-modal-subtitle');
   const openLinkEl = modal.querySelector('#share-modal-open');
@@ -71,6 +83,7 @@ export function createShareModal() {
     if (e.target === modal) close();
   });
   urlInput.addEventListener('focus', () => urlInput.select());
+  pdfUrlInput.addEventListener('focus', () => pdfUrlInput.select());
   embedInput.addEventListener('focus', () => embedInput.select());
 
   copyUrlBtn.addEventListener('click', async () => {
@@ -79,6 +92,18 @@ export function createShareModal() {
       copyUrlBtn.textContent = 'Copied!';
       setTimeout(() => {
         copyUrlBtn.textContent = 'Copy Link';
+      }, 1800);
+    } catch {
+      // Ignore
+    }
+  });
+
+  copyPdfUrlBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(pdfUrlInput.value);
+      copyPdfUrlBtn.textContent = 'Copied!';
+      setTimeout(() => {
+        copyPdfUrlBtn.textContent = 'Copy PDF Link';
       }, 1800);
     } catch {
       // Ignore
@@ -125,8 +150,15 @@ export function createShareModal() {
           ? `/api/books/external/qr?target=${encodeURIComponent(shareUrl)}`
           : `/api/books/${book.id}/qr`;
 
+      const directPdfPath = opts.pdfSrc || `/api/books/${book.id}/pdf`;
+      const directPdfFullUrl = directPdfPath.startsWith('http')
+        ? directPdfPath
+        : `${window.location.origin}${directPdfPath}`;
+
       subtitleEl.textContent = book.title;
       urlInput.value = shareUrl;
+      pdfUrlInput.value = directPdfFullUrl;
+      openPdfLinkEl.href = directPdfFullUrl;
       embedInput.value = embedCode;
       openLinkEl.href = shareUrl;
       qrImgEl.src = qrApiUrl;

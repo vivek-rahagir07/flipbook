@@ -574,6 +574,10 @@ async function streamRemotePdf(rawUrl, res, asAttachmentFilename = null) {
     if (!res.headersSent) res.status(502).end();
     else res.end();
   });
+  res.on('close', () => {
+    remainingStream.destroy();
+    reader.cancel().catch(() => {});
+  });
   remainingStream.pipe(res);
 }
 
@@ -831,6 +835,10 @@ app.delete('/api/books/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'Flipbook not found.' });
     }
 
+    if (getGoogleDriveIdFromBookId(id)) {
+      return res.json({ deleted: true });
+    }
+
     if (HAS_BLOB) {
       await deleteBlobBook(id);
       return res.json({ deleted: true });
@@ -879,6 +887,7 @@ app.get('/api/books/:id/pdf', async (req, res, next) => {
           if (!res.headersSent) res.status(502).end();
           else res.end();
         });
+        res.on('close', () => stream.destroy());
         return stream.pipe(res);
       }
     }
@@ -922,7 +931,13 @@ app.get('/api/books/:id/download', async (req, res, next) => {
         if (blobRes.blob?.size) {
           res.setHeader('Content-Length', String(blobRes.blob.size));
         }
-        return Readable.fromWeb(blobRes.stream).pipe(res);
+        const stream = Readable.fromWeb(blobRes.stream);
+        stream.on('error', () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        res.on('close', () => stream.destroy());
+        return stream.pipe(res);
       }
     }
 

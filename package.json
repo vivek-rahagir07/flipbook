@@ -15,5 +15,8 @@
     "page-flip": "^2.0.7",
     "pdfjs-dist": "^5.3.31",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
   }
 }

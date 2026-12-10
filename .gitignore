@@ -2,3 +2,6 @@ node_modules
 dist
 storage
 .DS_Store
+.env
+.env.*
+.vercel

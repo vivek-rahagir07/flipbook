@@ -90,7 +90,7 @@ async function blobPutSmart(pathname, body, contentType) {
   throw lastErr;
 }
 
-async function blobGetSmart(urlOrPathname, accessHint) {
+async function blobGetSmart(urlOrPathname, accessHint, useCache = true) {
   const tryOrder = accessHint
     ? [accessHint, accessHint === 'public' ? 'private' : 'public']
     : detectedBlobAccess === 'private'
@@ -99,7 +99,7 @@ async function blobGetSmart(urlOrPathname, accessHint) {
 
   for (const access of tryOrder) {
     try {
-      const res = await blobGet(urlOrPathname, { access, useCache: true });
+      const res = await blobGet(urlOrPathname, { access, useCache });
       if (res && res.statusCode === 200 && res.stream) {
         detectedBlobAccess = access;
         return { ...res, access };
@@ -112,7 +112,7 @@ async function blobGetSmart(urlOrPathname, accessHint) {
 }
 
 async function getBlobBook(id) {
-  const result = await blobGetSmart(`meta/${id}.json`);
+  const result = await blobGetSmart(`meta/${id}.json`, undefined, false);
   if (result?.stream) {
     const text = await new Response(result.stream).text();
     return JSON.parse(text);
@@ -131,7 +131,7 @@ async function listBlobBooks() {
       .filter((b) => b.pathname.endsWith('.json'))
       .map(async (b) => {
         try {
-          const res = await blobGetSmart(b.url);
+          const res = await blobGetSmart(b.url, undefined, false);
           if (!res?.stream) return null;
           const text = await new Response(res.stream).text();
           return JSON.parse(text);

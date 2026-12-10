@@ -237,6 +237,16 @@ function isPrivateOrBlockedIp(ip) {
   return true;
 }
 
+function extractGoogleDriveId(parsed) {
+  if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'drive.usercontent.google.com') {
+    const fileMatch = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+    if (fileMatch) return fileMatch[1];
+    const idParam = parsed.searchParams.get('id');
+    if (idParam) return idParam;
+  }
+  return null;
+}
+
 function normalizeExternalPdfUrl(rawUrl) {
   let parsed;
   try {
@@ -248,10 +258,22 @@ function normalizeExternalPdfUrl(rawUrl) {
     return null;
   }
 
-  // Google Drive share link -> direct download URL
-  const driveMatch = parsed.hostname === 'drive.google.com' && parsed.pathname.match(/\/file\/d\/([^/]+)/);
-  if (driveMatch) {
-    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveMatch[1])}`;
+  // Google Drive file links -> direct usercontent download URL (bypasses scan warning)
+  const driveId = extractGoogleDriveId(parsed);
+  if (driveId) {
+    return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`;
+  }
+
+  // Google Docs / Slides share links -> direct PDF export
+  if (parsed.hostname === 'docs.google.com') {
+    const docMatch = parsed.pathname.match(/^\/(document|presentation)\/d\/([^/]+)/);
+    if (docMatch) {
+      const kind = docMatch[1];
+      const docId = docMatch[2];
+      return kind === 'document'
+        ? `https://docs.google.com/document/d/${encodeURIComponent(docId)}/export?format=pdf`
+        : `https://docs.google.com/presentation/d/${encodeURIComponent(docId)}/export/pdf`;
+    }
   }
 
   // Dropbox share link -> direct download
@@ -391,28 +413,90 @@ app.post('/api/books/register', async (req, res, next) => {
   }
 });
 
-// Proxy external public PDF URLs with SSRF guard so /book/external?src=... works globally with zero storage
+// Proxy external public PDF URLs (including Google Drive) with SSRF guard
 app.get('/api/proxy-pdf', async (req, res) => {
   try {
     const normalized = normalizeExternalPdfUrl(req.query.url);
     if (!normalized) {
-      return res.status(400).json({ error: 'Please provide a valid http(s) PDF URL.' });
+      return res.status(400).json({ error: 'Please provide a valid http(s) Google Drive or PDF URL.' });
     }
     await assertPublicHost(normalized);
 
-    const upstream = await fetch(normalized, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(20000),
-      headers: { Accept: 'application/pdf,*/*' },
-    });
+    const fetchRemote = async (targetUrl) => {
+      await assertPublicHost(targetUrl);
+      return fetch(targetUrl, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Accept: 'application/pdf,*/*',
+          'User-Agent': 'Mozilla/5.0 (compatible; FolioFlipbook/1.0)',
+        },
+      });
+    };
 
+    let upstream = await fetchRemote(normalized);
+    if ((!upstream.ok || !upstream.body) && normalized.includes('drive.usercontent.google.com')) {
+      const parsedNorm = new URL(normalized);
+      const fallbackId = parsedNorm.searchParams.get('id');
+      if (fallbackId) {
+        upstream = await fetchRemote(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fallbackId)}`);
+      }
+    }
     if (!upstream.ok || !upstream.body) {
       return res.status(502).json({ error: `Remote server returned HTTP ${upstream.status}.` });
+    }
+
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    // If Google Drive returned an HTML confirmation or permission page, inspect it cleanly
+    if (contentType.includes('text/html')) {
+      const htmlText = await upstream.text();
+      // Check for Google Drive virus-scan confirmation form
+      const actionMatch = htmlText.match(/action="(https:\/\/drive\.usercontent\.google\.com\/download[^"]*)"/i);
+      const idMatch = htmlText.match(/name="id"\s+value="([^"]+)"/i);
+      const confirmMatch = htmlText.match(/name="confirm"\s+value="([^"]+)"/i);
+      const uuidMatch = htmlText.match(/name="uuid"\s+value="([^"]+)"/i);
+
+      if (actionMatch && idMatch) {
+        const confirmUrl = new URL(actionMatch[1].replace(/&amp;/g, '&'));
+        confirmUrl.searchParams.set('id', idMatch[1]);
+        confirmUrl.searchParams.set('export', 'download');
+        confirmUrl.searchParams.set('confirm', confirmMatch ? confirmMatch[1] : 't');
+        if (uuidMatch) confirmUrl.searchParams.set('uuid', uuidMatch[1]);
+        upstream = await fetchRemote(confirmUrl.toString());
+        if (!upstream.ok || !upstream.body) {
+          return res.status(502).json({ error: `Google Drive returned HTTP ${upstream.status}.` });
+        }
+      } else {
+        const isDrive = normalized.includes('google.com');
+        return res.status(403).json({
+          error: isDrive
+            ? 'This Google Drive file is private or not a PDF. In Google Drive, click Share → General access → "Anyone with the link" (Viewer).'
+            : 'The URL returned a webpage instead of a PDF file. Make sure the link points directly to a public PDF.',
+        });
+      }
     }
 
     const contentLength = Number(upstream.headers.get('content-length') || 0);
     if (contentLength > 60 * 1024 * 1024) {
       return res.status(413).json({ error: 'Remote PDF exceeds the 60 MB proxy limit.' });
+    }
+
+    const reader = upstream.body.getReader();
+    const firstRead = await reader.read();
+    if (firstRead.done || !firstRead.value) {
+      return res.status(502).json({ error: 'Remote server returned an empty response.' });
+    }
+
+    // Verify PDF magic header (%PDF-) on first chunk
+    const headStr = Buffer.from(firstRead.value.subarray(0, 16)).toString('ascii');
+    if (!headStr.includes('%PDF-')) {
+      reader.cancel().catch(() => {});
+      const isDrive = normalized.includes('google.com');
+      return res.status(400).json({
+        error: isDrive
+          ? 'Could not read a PDF from this Google Drive link. Verify it is a PDF and shared as "Anyone with the link".'
+          : 'The linked file does not appear to be a valid PDF document.',
+      });
     }
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -421,12 +505,26 @@ app.get('/api/proxy-pdf', async (req, res) => {
       res.setHeader('Content-Length', String(contentLength));
     }
 
-    const nodeStream = Readable.fromWeb(upstream.body);
-    nodeStream.on('error', () => {
+    res.write(Buffer.from(firstRead.value));
+    const remainingStream = new Readable({
+      async read() {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            this.push(null);
+          } else {
+            this.push(Buffer.from(value));
+          }
+        } catch (err) {
+          this.destroy(err);
+        }
+      },
+    });
+    remainingStream.on('error', () => {
       if (!res.headersSent) res.status(502).end();
       else res.end();
     });
-    nodeStream.pipe(res);
+    remainingStream.pipe(res);
   } catch (err) {
     if (!res.headersSent) {
       res.status(400).json({ error: err.message || 'Could not fetch remote PDF.' });

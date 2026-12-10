@@ -53,7 +53,11 @@ function renderBooks() {
     const card = document.createElement('article');
     card.className = 'book-card';
 
-    const pagesText = book.pageCount ? `${book.pageCount} pages` : 'PDF book';
+    const isExternal = Boolean(book.shareUrl);
+    const fullShareUrl = book.shareUrl || `${window.location.origin}/book/${book.id}`;
+    const displayPath = isExternal ? 'Google Drive / External URL' : `/book/${book.id}`;
+    const pagesText = book.pageCount ? `${book.pageCount} pages` : isExternal ? 'Linked PDF' : 'PDF book';
+    const sizeLabel = book.fileSize ? ` · ${formatFileSize(book.fileSize)}` : '';
     card.innerHTML = `
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -68,18 +72,18 @@ function renderBooks() {
         </div>
         <h2 class="book-card-title">${escapeHtml(book.title)}</h2>
         ${book.author ? `<p style="margin:0;font-size:12px;color:var(--ink-muted);">by ${escapeHtml(book.author)}</p>` : ''}
-        <div class="book-card-meta">${pagesText} · ${formatFileSize(book.fileSize)}${book.localOnly ? ' · Browser Only' : ''}</div>
+        <div class="book-card-meta">${pagesText}${sizeLabel}${book.localOnly ? ' · Browser Only' : ''}</div>
 
         <div class="book-url-pill">
-          <span>/book/${escapeHtml(book.id)}</span>
+          <span>${escapeHtml(displayPath)}</span>
           <button type="button" class="btn btn-outline copy-book-btn" style="padding:4px 10px;font-size:11px;">Copy</button>
         </div>
       </div>
 
       <div class="book-card-footer">
         <div style="display:flex;gap:8px;">
-          <a href="/book/${escapeHtml(book.id)}" target="_blank" rel="noopener noreferrer" class="btn btn-dark" style="padding:7px 12px;">Open &#x2197;</a>
-          <a href="/studio/${escapeHtml(book.id)}" class="btn btn-outline" style="padding:7px 12px;">Studio</a>
+          <a href="${escapeHtml(fullShareUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-dark" style="padding:7px 12px;">Open &#x2197;</a>
+          ${isExternal ? '' : `<a href="/studio/${escapeHtml(book.id)}" class="btn btn-outline" style="padding:7px 12px;">Studio</a>`}
         </div>
         <button type="button" class="btn btn-outline delete-book-btn" style="padding:6px 10px;color:#b91c1c;" title="Delete flipbook">Delete</button>
       </div>
@@ -88,7 +92,7 @@ function renderBooks() {
     const copyBtn = card.querySelector('.copy-book-btn');
     copyBtn.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(`${window.location.origin}/book/${book.id}`);
+        await navigator.clipboard.writeText(fullShareUrl);
         copyBtn.textContent = 'Copied!';
         setTimeout(() => {
           copyBtn.textContent = 'Copy';

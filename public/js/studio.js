@@ -130,9 +130,13 @@ externalUrlInput.addEventListener('input', () => {
   if (!titleInput.value.trim()) {
     try {
       const u = new URL(externalUrlInput.value.trim());
+      if (u.hostname.includes('google.com')) {
+        titleInput.value = 'Google Drive Book';
+        return;
+      }
       const seg = u.pathname.split('/').filter(Boolean).pop() || '';
       const clean = decodeURIComponent(seg).replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
-      if (clean) titleInput.value = clean;
+      if (clean && clean !== 'view' && clean !== 'edit') titleInput.value = clean;
     } catch {
       // Ignore partial URL
     }
@@ -272,9 +276,12 @@ uploadForm.addEventListener('submit', async (e) => {
       hardCover: selectedHardCover,
       soundEnabled: true,
       externalSrc: rawUrl,
+      createdAt: new Date().toISOString(),
     };
     const shareUrl = buildExternalShareUrl(book, rawUrl);
     const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(rawUrl)}`;
+    const slug = book.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28) || 'drive';
+    saveLocalBook({ ...book, id: `${slug}-url-${Math.random().toString(16).slice(2, 6)}`, shareUrl }, null);
     renderStudio(book, { pdfSource: proxyUrl, shareUrl });
     return;
   }

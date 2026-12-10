@@ -132,7 +132,7 @@
               Upload PDF File
             </button>
             <button type="button" class="source-tab" id="tab-source-url" role="tab" aria-selected="false">
-              From Public PDF URL
+              Google Drive / PDF URL
             </button>
           </div>
 
@@ -155,17 +155,22 @@
 
           <div class="url-panel hidden" id="url-panel">
             <label class="field-label" for="external-url-input" style="margin-bottom:2px;">
-              Public PDF URL (Google Drive, Dropbox, GitHub, or direct .pdf link)
+              Google Drive Share Link or Public PDF URL
             </label>
             <input
               type="url"
               id="external-url-input"
               class="text-input"
-              placeholder="https://example.com/my-book.pdf or Google Drive share link"
+              placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
             />
-            <p style="margin:0;font-size:11.5px;color:var(--ink-muted);line-height:1.45;">
-              Creates a permanent, stateless shareable flipbook link anyone can open across any device.
-            </p>
+            <div style="font-size:11.5px;color:var(--ink-muted);line-height:1.55;">
+              <strong>Using Google Drive (works permanently on Vercel &amp; mobile):</strong>
+              <ol style="margin:4px 0 0;padding-left:18px;">
+                <li>Upload your PDF book to <strong>Google Drive</strong>.</li>
+                <li>Click <strong>Share &rarr; General access &rarr; Anyone with the link</strong> (Viewer).</li>
+                <li>Paste the link above to get a permanent shareable flipbook URL.</li>
+              </ol>
+            </div>
           </div>
 
           <div class="form-grid-2">

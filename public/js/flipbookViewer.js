@@ -603,11 +603,23 @@ export function createFlipbookViewer(container, options = {}) {
       mountPageFlip();
       options.onPageCountDetected?.(pdf.numPages);
     })
-    .catch((err) => {
+    .catch(async (err) => {
       if (state.destroyed) return;
       console.error('Failed to load PDF:', err);
+      let msg = 'Could not load this PDF document. It may be corrupted or missing.';
+      if (typeof pdfSource === 'string') {
+        try {
+          const check = await fetch(pdfSource);
+          if (!check.ok) {
+            const payload = await check.json().catch(() => null);
+            if (payload?.error) msg = payload.error;
+          }
+        } catch {
+          // Keep default message
+        }
+      }
       loadingEl.classList.add('hidden');
-      errorEl.textContent = 'Could not load this PDF document. It may be corrupted or missing.';
+      errorEl.textContent = msg;
       errorEl.classList.remove('hidden');
     });
 

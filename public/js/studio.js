@@ -301,8 +301,8 @@ uploadForm.addEventListener('submit', async (e) => {
     fileBuffer = null;
   }
 
-  // Path 1: Direct Vercel Blob upload when BLOB_READ_WRITE_TOKEN is configured
-  if (serverEnv.hasBlob) {
+  // Path 1: Direct browser-to-Vercel-Blob upload for files > 4 MB when BLOB_READ_WRITE_TOKEN is configured
+  if (serverEnv.hasBlob && file.size > 4 * 1024 * 1024) {
     try {
       const book = await uploadViaVercelBlob(file, {
         title,
@@ -451,7 +451,13 @@ async function patchActiveBook(patch) {
 function renderStudio(book, opts = {}) {
   activeBook = book;
   activePdfBuffer = opts.pdfBuffer || null;
-  activePdfSource = opts.pdfSource || (activePdfBuffer ? new Uint8Array(activePdfBuffer.slice(0)) : `/api/books/${book.id}/pdf`);
+  activePdfSource =
+    opts.pdfSource ||
+    (book.blobAccess === 'public' && book.pdfUrl
+      ? book.pdfUrl
+      : activePdfBuffer
+      ? new Uint8Array(activePdfBuffer.slice(0))
+      : `/api/books/${book.id}/pdf`);
   activeShareUrl = opts.shareUrl || `${window.location.origin}/book/${book.id}`;
 
   document.body.classList.add('studio-active');
@@ -468,15 +474,19 @@ function renderStudio(book, opts = {}) {
   studioBindingBtn.style.padding = '7px 12px';
 
   // Show helpful storage banner on Vercel when Blob is not yet connected
+  const statusBadge = document.querySelector('#studio-view .status-badge');
   if (book.localOnly) {
+    if (statusBadge) statusBadge.textContent = 'Browser Preview Only (Too large for /tmp)';
     vercelHintEl.innerHTML =
       '<strong>File exceeds Vercel’s 4.4 MB serverless upload limit:</strong> Previewing from browser storage. Click <strong>Embed, QR &amp; HTML &rarr; Download Portable Flipbook (.html)</strong> to share it anywhere, or enable <strong>Vercel Blob</strong> in your Vercel dashboard for short public URLs up to 100 MB.';
     vercelHintEl.classList.remove('hidden');
   } else if (serverEnv.isVercel && !serverEnv.hasBlob && !book.isSample && !book.externalSrc) {
+    if (statusBadge) statusBadge.textContent = 'Temporary Link (Add Vercel Blob for global sharing)';
     vercelHintEl.innerHTML =
-      '<strong>Temporary Vercel Mode:</strong> Without Vercel Blob configured, uploaded PDF links live in ephemeral <code>/tmp</code> storage. For permanent global links across all devices, add <strong>Vercel Blob</strong> storage in your Vercel project, or use <strong>Download Portable Flipbook (.html)</strong> / <strong>From Public PDF URL</strong>.';
+      '<strong>Temporary Vercel Mode:</strong> Without Vercel Blob configured, uploaded PDFs only live in temporary server memory and will not load across devices. To make this link work for everyone: in Vercel Dashboard go to <strong>Storage &rarr; Create Blob Store &rarr; Connect Project</strong> and redeploy, or use <strong>Download Portable Flipbook (.html)</strong> / <strong>From Public PDF URL</strong>.';
     vercelHintEl.classList.remove('hidden');
   } else {
+    if (statusBadge) statusBadge.textContent = 'Exportable Flipbook Link Ready';
     vercelHintEl.classList.add('hidden');
   }
 

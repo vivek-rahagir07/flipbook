@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import QRCode from 'qrcode';
-import { put as blobPut, list as blobList, del as blobDel } from '@vercel/blob';
+import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
 import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
@@ -61,23 +61,61 @@ function writeLocalBooksDb(books) {
   return writeQueue;
 }
 
-// Blob-backed metadata helpers (when BLOB_READ_WRITE_TOKEN is configured)
+// Blob-backed metadata & PDF helpers (supports both public and private Vercel Blob stores)
+let detectedBlobAccess = null;
+
+async function blobPutSmart(pathname, body, contentType) {
+  const tryOrder = detectedBlobAccess === 'private' ? ['private', 'public'] : ['public', 'private'];
+  let lastErr;
+  for (const access of tryOrder) {
+    try {
+      const res = await blobPut(pathname, body, {
+        access,
+        contentType,
+        allowOverwrite: true,
+        addRandomSuffix: false,
+      });
+      detectedBlobAccess = access;
+      return { ...res, access };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+async function blobGetSmart(urlOrPathname, accessHint) {
+  const tryOrder = accessHint
+    ? [accessHint, accessHint === 'public' ? 'private' : 'public']
+    : detectedBlobAccess === 'private'
+    ? ['private', 'public']
+    : ['public', 'private'];
+
+  for (const access of tryOrder) {
+    try {
+      const res = await blobGet(urlOrPathname, { access, useCache: true });
+      if (res && res.statusCode === 200 && res.stream) {
+        detectedBlobAccess = access;
+        return { ...res, access };
+      }
+    } catch {
+      // Try next access mode
+    }
+  }
+  return null;
+}
+
 async function getBlobBook(id) {
-  const { blobs } = await blobList({ prefix: `meta/${id}.json`, limit: 5 });
-  const match = blobs.find((b) => b.pathname === `meta/${id}.json`);
-  if (!match) return null;
-  const res = await fetch(match.url, { cache: 'no-store' });
-  if (!res.ok) return null;
-  return res.json();
+  const result = await blobGetSmart(`meta/${id}.json`);
+  if (result?.stream) {
+    const text = await new Response(result.stream).text();
+    return JSON.parse(text);
+  }
+  return null;
 }
 
 async function saveBlobBook(book) {
-  await blobPut(`meta/${book.id}.json`, JSON.stringify(book), {
-    access: 'public',
-    contentType: 'application/json',
-    allowOverwrite: true,
-    addRandomSuffix: false,
-  });
+  await blobPutSmart(`meta/${book.id}.json`, JSON.stringify(book), 'application/json');
 }
 
 async function listBlobBooks() {
@@ -87,9 +125,10 @@ async function listBlobBooks() {
       .filter((b) => b.pathname.endsWith('.json'))
       .map(async (b) => {
         try {
-          const r = await fetch(b.url, { cache: 'no-store' });
-          if (!r.ok) return null;
-          return r.json();
+          const res = await blobGetSmart(b.url);
+          if (!res?.stream) return null;
+          const text = await new Response(res.stream).text();
+          return JSON.parse(text);
         } catch {
           return null;
         }
@@ -412,13 +451,9 @@ app.post('/api/books/sample', async (_req, res, next) => {
     const book = buildSampleBookMeta(id);
 
     if (HAS_BLOB) {
-      const pdfBlob = await blobPut(`pdfs/${id}.pdf`, pdfBuffer, {
-        access: 'public',
-        contentType: 'application/pdf',
-        allowOverwrite: true,
-        addRandomSuffix: false,
-      });
+      const pdfBlob = await blobPutSmart(`pdfs/${id}.pdf`, pdfBuffer, 'application/pdf');
       book.pdfUrl = pdfBlob.url;
+      book.blobAccess = pdfBlob.access;
       await saveBlobBook(book);
     } else {
       await ensureStorage();
@@ -477,13 +512,9 @@ app.post('/api/books', upload.single('file'), async (req, res, next) => {
     if (HAS_BLOB) {
       const pdfBytes = await fsp.readFile(tempPath);
       await fsp.unlink(tempPath).catch(() => {});
-      const pdfBlob = await blobPut(`pdfs/${id}.pdf`, pdfBytes, {
-        access: 'public',
-        contentType: 'application/pdf',
-        allowOverwrite: true,
-        addRandomSuffix: false,
-      });
+      const pdfBlob = await blobPutSmart(`pdfs/${id}.pdf`, pdfBytes, 'application/pdf');
       book.pdfUrl = pdfBlob.url;
+      book.blobAccess = pdfBlob.access;
       await saveBlobBook(book);
     } else {
       const targetPath = resolvePdfPath(id);
@@ -535,6 +566,18 @@ app.get('/api/books/:id', async (req, res, next) => {
     }
     if (index === -1) {
       return res.status(404).json({ error: 'Flipbook not found.' });
+    }
+
+    // Ensure non-sample PDF actually exists on local/tmp storage before claiming it's available
+    if (!books[index].isSample) {
+      const pdfPath = resolvePdfPath(id);
+      if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return res.status(404).json({
+          error: IS_VERCEL
+            ? 'This flipbook was stored in temporary serverless memory and has expired. Connect Vercel Blob storage for permanent links.'
+            : 'PDF file for this flipbook is missing.',
+        });
+      }
     }
 
     if (req.query.trackView === '1') {
@@ -645,8 +688,19 @@ app.get('/api/books/:id/pdf', async (req, res, next) => {
 
     if (HAS_BLOB) {
       const book = await getBlobBook(id);
-      if (book?.pdfUrl) {
-        return res.redirect(302, book.pdfUrl);
+      const blobRes = await blobGetSmart(book?.pdfUrl || `pdfs/${id}.pdf`, book?.blobAccess);
+      if (blobRes?.stream) {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        if (blobRes.blob?.size) {
+          res.setHeader('Content-Length', String(blobRes.blob.size));
+        }
+        const stream = Readable.fromWeb(blobRes.stream);
+        stream.on('error', () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        return stream.pipe(res);
       }
     }
 
@@ -676,8 +730,15 @@ app.get('/api/books/:id/download', async (req, res, next) => {
 
     if (HAS_BLOB) {
       const book = await getBlobBook(id);
-      if (book?.pdfUrl) {
-        return res.redirect(302, `${book.pdfUrl}?download=1`);
+      const blobRes = await blobGetSmart(book?.pdfUrl || `pdfs/${id}.pdf`, book?.blobAccess);
+      if (blobRes?.stream) {
+        const filename = (book?.originalFilename || `${id}.pdf`).replace(/["\r\n]/g, '');
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        if (blobRes.blob?.size) {
+          res.setHeader('Content-Length', String(blobRes.blob.size));
+        }
+        return Readable.fromWeb(blobRes.stream).pipe(res);
       }
     }
 

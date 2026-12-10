@@ -661,14 +661,14 @@ body.studio-active {
 }
 
 .reader-header {
-  height: 56px;
+  min-height: 56px;
   flex-shrink: 0;
-  padding: 0 20px;
+  padding: 8px 20px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
@@ -694,6 +694,7 @@ body.studio-active {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex: 1;
   min-width: 0;
 }
 
@@ -1462,6 +1463,23 @@ input[type="range"].folio-scrubber::-moz-range-thumb {
   .upload-actions {
     grid-template-columns: 1fr;
     flex-direction: column;
+  }
+
+  .reader-header {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .reader-brand {
+    flex: 1 1 100%;
+  }
+
+  .reader-actions {
+    width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 2px;
   }
 
   .fb-side-arrow,

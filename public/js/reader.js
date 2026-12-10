@@ -107,8 +107,11 @@ if (bookId === 'external' && params.get('src')) {
       if (res.ok) {
         const data = await res.json();
         const localRec = await getLocalBookRecord(bookId);
-        // Prefer server PDF URL; if server PDF is missing later, fallback handled by local cache if available
-        mountReader(data.book, `/api/books/${data.book.id}/pdf`, localRec?.pdfData || null);
+        const pdfSource =
+          data.book.blobAccess === 'public' && data.book.pdfUrl
+            ? data.book.pdfUrl
+            : `/api/books/${data.book.id}/pdf`;
+        mountReader(data.book, pdfSource, localRec?.pdfData || null);
         return;
       }
 

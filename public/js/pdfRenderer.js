@@ -33,14 +33,40 @@ async function resolveOutlineItems(doc, items) {
 }
 
 export async function loadPdfDocument(source) {
-  const docParams =
-    typeof source === 'string'
-      ? { url: source, cMapPacked: true, enableXfa: false }
-      : { data: source, cMapPacked: true, enableXfa: false };
+  let doc;
+  if (typeof source === 'string') {
+    try {
+      const loadingTask = pdfjsLib.getDocument({
+        url: source,
+        cMapPacked: true,
+        enableXfa: false,
+      });
+      doc = await loadingTask.promise;
+    } catch (urlErr) {
+      // Fallback for mobile browsers/proxies that fail streaming or Range requests
+      const res = await fetch(source);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || `Failed to fetch PDF (HTTP ${res.status})`);
+      }
+      const buf = await res.arrayBuffer();
+      const fallbackTask = pdfjsLib.getDocument({
+        data: new Uint8Array(buf),
+        cMapPacked: true,
+        enableXfa: false,
+      });
+      doc = await fallbackTask.promise;
+      void urlErr;
+    }
+  } else {
+    const loadingTask = pdfjsLib.getDocument({
+      data: source,
+      cMapPacked: true,
+      enableXfa: false,
+    });
+    doc = await loadingTask.promise;
+  }
 
-  const loadingTask = pdfjsLib.getDocument(docParams);
-
-  const doc = await loadingTask.promise;
   const numPages = doc.numPages;
 
   let aspectRatio = 2 / 3;

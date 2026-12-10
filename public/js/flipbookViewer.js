@@ -619,18 +619,25 @@ export function createFlipbookViewer(container, options = {}) {
         }
       }
       console.error('Failed to load PDF:', err);
-      let msg = 'Could not load this PDF document. It may be corrupted or missing.';
+      let msg = 'Could not load this PDF document.';
+      let foundServerMsg = false;
       const inspectUrl = typeof fallbackPdfSource === 'string' ? fallbackPdfSource : typeof pdfSource === 'string' ? pdfSource : null;
       if (inspectUrl) {
         try {
           const check = await fetch(inspectUrl);
           if (!check.ok) {
             const payload = await check.json().catch(() => null);
-            if (payload?.error) msg = payload.error;
+            if (payload?.error) {
+              msg = payload.error;
+              foundServerMsg = true;
+            }
           }
         } catch {
           // Keep default message
         }
+      }
+      if (!foundServerMsg && err?.message) {
+        msg = `${msg} (${err.message})`;
       }
       loadingEl.classList.add('hidden');
       errorEl.textContent = msg;

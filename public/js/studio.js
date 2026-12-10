@@ -2,7 +2,7 @@ import { createFlipbookViewer } from './flipbookViewer.js';
 import { createShareModal } from './shareModal.js';
 import { formatFileSize } from './pdfRenderer.js';
 import { getLocalBookRecord, saveLocalBook } from './localStore.js';
-import { copyTextReliably } from './clipboard.js';
+import { copyTextReliably, shareLinkNative } from './clipboard.js';
 
 const navBadge = document.getElementById('nav-book-count');
 const uploadView = document.getElementById('upload-view');
@@ -34,10 +34,8 @@ const sampleBookBtn = document.getElementById('sample-book-btn');
 // Studio elements
 const studioExportUrl = document.getElementById('studio-export-url');
 const studioCopyBtn = document.getElementById('studio-copy-btn');
+const studioNativeShareBtn = document.getElementById('studio-native-share-btn');
 const studioOpenLink = document.getElementById('studio-open-link');
-const studioPdfUrl = document.getElementById('studio-pdf-url');
-const studioCopyPdfBtn = document.getElementById('studio-copy-pdf-btn');
-const studioOpenPdfLink = document.getElementById('studio-open-pdf-link');
 const studioShareBtn = document.getElementById('studio-share-btn');
 const studioSaving = document.getElementById('studio-saving');
 const studioTitleInput = document.getElementById('studio-title-input');
@@ -58,7 +56,6 @@ let activeBook = null;
 let activePdfSource = null;
 let activePdfBuffer = null;
 let activeShareUrl = null;
-let activeDirectPdfUrl = null;
 let activeViewer = null;
 
 fetch('/api/health')
@@ -523,13 +520,6 @@ function renderStudio(book, opts = {}) {
       ? new Uint8Array(activePdfBuffer.slice(0))
       : sameOriginPdf);
   activeShareUrl = opts.shareUrl || `${window.location.origin}/book/${book.id}`;
-  activeDirectPdfUrl =
-    publicBlobUrl ||
-    (typeof activePdfSource === 'string'
-      ? activePdfSource.startsWith('http')
-        ? activePdfSource
-        : `${window.location.origin}${activePdfSource}`
-      : `${window.location.origin}${sameOriginPdf}`);
 
   document.body.classList.add('studio-active');
   uploadView.classList.add('hidden');
@@ -537,10 +527,6 @@ function renderStudio(book, opts = {}) {
 
   studioExportUrl.value = activeShareUrl;
   studioOpenLink.href = activeShareUrl;
-  studioPdfUrl.value = book.localOnly ? 'Browser-local preview (export HTML or connect Blob/Drive)' : activeDirectPdfUrl;
-  studioOpenPdfLink.href = activeDirectPdfUrl;
-  studioOpenPdfLink.classList.toggle('hidden', Boolean(book.localOnly));
-  studioCopyPdfBtn.disabled = Boolean(book.localOnly);
   studioTitleInput.value = book.title;
   studioAuthorInput.value = book.author || '';
   studioThemeSelect.value = book.theme || 'parchment';
@@ -576,7 +562,7 @@ function renderStudio(book, opts = {}) {
       '<strong>Heads up:</strong> You are viewing a private Vercel <em>Preview</em> URL. To share links publicly with everyone without a Vercel login prompt, open your main <strong>Production domain</strong> (e.g. <code>flipbook-lk6h.vercel.app</code>) or disable Vercel Authentication in Project Settings &rarr; Deployment Protection.';
     vercelHintEl.classList.remove('hidden');
   } else {
-    if (statusBadge) statusBadge.textContent = 'Exportable Flipbook & Direct PDF Links Ready';
+    if (statusBadge) statusBadge.textContent = 'Exportable Flipbook Link Ready';
     vercelHintEl.classList.add('hidden');
   }
 
@@ -602,7 +588,18 @@ function renderStudio(book, opts = {}) {
 }
 
 studioExportUrl.addEventListener('focus', () => studioExportUrl.select());
-studioPdfUrl.addEventListener('focus', () => studioPdfUrl.select());
+
+if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  studioNativeShareBtn.classList.remove('hidden');
+  studioNativeShareBtn.addEventListener('click', () => {
+    if (!activeBook || !activeShareUrl) return;
+    shareLinkNative({
+      title: activeBook.title,
+      text: `Read "${activeBook.title}" as an interactive flipbook:`,
+      url: activeShareUrl,
+    });
+  });
+}
 
 studioCopyBtn.addEventListener('click', async () => {
   if (!activeShareUrl) return;
@@ -610,18 +607,7 @@ studioCopyBtn.addEventListener('click', async () => {
   if (ok) {
     studioCopyBtn.textContent = 'Copied!';
     setTimeout(() => {
-      studioCopyBtn.textContent = 'Copy Flipbook';
-    }, 1800);
-  }
-});
-
-studioCopyPdfBtn.addEventListener('click', async () => {
-  if (!activeDirectPdfUrl || activeBook?.localOnly) return;
-  const ok = await copyTextReliably(activeDirectPdfUrl);
-  if (ok) {
-    studioCopyPdfBtn.textContent = 'Copied!';
-    setTimeout(() => {
-      studioCopyPdfBtn.textContent = 'Copy Direct PDF Link';
+      studioCopyBtn.textContent = 'Copy Flipbook Link';
     }, 1800);
   }
 });

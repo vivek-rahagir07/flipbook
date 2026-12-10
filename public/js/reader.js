@@ -10,7 +10,6 @@ const themeBtn = document.getElementById('reader-theme-btn');
 const themeLabelEl = document.getElementById('reader-theme-label');
 const copyBtn = document.getElementById('reader-copy-btn');
 const shareBtn = document.getElementById('reader-share-btn');
-const downloadLink = document.getElementById('reader-download-link');
 const stageMain = document.getElementById('reader-stage-main');
 
 const params = new URLSearchParams(window.location.search);
@@ -47,12 +46,6 @@ function mountReader(book, pdfSource, pdfData = null, fallbackPdfSource = null) 
   if (book.author) {
     authorEl.textContent = `by ${book.author}`;
     authorEl.classList.remove('hidden');
-  }
-
-  if (typeof pdfSource === 'string') {
-    downloadLink.href = book.id === 'external' ? pdfSource : `/api/books/${book.id}/download`;
-  } else {
-    downloadLink.classList.add('hidden');
   }
 
   applyHeaderTheme(currentTheme);

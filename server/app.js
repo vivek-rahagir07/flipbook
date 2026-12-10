@@ -912,55 +912,11 @@ app.get('/api/books/:id/pdf', async (req, res, next) => {
   }
 });
 
-app.get('/api/books/:id/download', async (req, res, next) => {
-  try {
-    const { id } = req.params;
-
-    const driveId = getGoogleDriveIdFromBookId(id);
-    if (driveId) {
-      return await streamRemotePdf(`https://drive.google.com/file/d/${driveId}/view`, res, `${id}.pdf`);
-    }
-
-    if (HAS_BLOB) {
-      const book = await getBlobBook(id);
-      const blobRes = await blobGetSmart(book?.pdfUrl || `pdfs/${id}.pdf`, book?.blobAccess);
-      if (blobRes?.stream) {
-        const filename = (book?.originalFilename || `${id}.pdf`).replace(/["\r\n]/g, '');
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        if (blobRes.blob?.size) {
-          res.setHeader('Content-Length', String(blobRes.blob.size));
-        }
-        const stream = Readable.fromWeb(blobRes.stream);
-        stream.on('error', () => {
-          if (!res.headersSent) res.status(502).end();
-          else res.end();
-        });
-        res.on('close', () => stream.destroy());
-        return stream.pipe(res);
-      }
-    }
-
-    const pdfPath = resolvePdfPath(id);
-    const books = await readLocalBooksDb();
-    const book = books.find((b) => b.id === id);
-    const filename = (book?.originalFilename || `${id}.pdf`).replace(/["\r\n]/g, '');
-
-    if (pdfPath && fs.existsSync(pdfPath)) {
-      return res.download(pdfPath, filename);
-    }
-
-    if (isSampleBookId(id)) {
-      const pdfBuffer = createSampleBookPdfBuffer();
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      return res.send(pdfBuffer);
-    }
-
-    return res.status(404).json({ error: 'PDF file not found.' });
-  } catch (err) {
-    next(err);
-  }
+app.get('/api/books/:id/download', (req, res) => {
+  res.status(403).json({
+    error: 'Direct PDF downloads are disabled. Open this book in interactive flipbook format instead.',
+    flipbookPath: `/book/${req.params.id}`,
+  });
 });
 
 app.get('/api/books/:id/qr', async (req, res, next) => {

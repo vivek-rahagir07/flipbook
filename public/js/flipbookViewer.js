@@ -90,6 +90,7 @@ export function createFlipbookViewer(container, options = {}) {
   const errorEl = container.querySelector('#fb-error');
   const scaleWrapEl = container.querySelector('#fb-scale-wrap');
   const mountEl = container.querySelector('#fb-book-mount');
+  mountEl.addEventListener('contextmenu', (e) => e.preventDefault());
   const sidePrevBtn = container.querySelector('#fb-side-prev');
   const sideNextBtn = container.querySelector('#fb-side-next');
   const drawerEl = container.querySelector('#fb-drawer');

@@ -48,7 +48,7 @@ const vercelHintEl = document.getElementById('vercel-storage-hint');
 
 const shareModal = createShareModal();
 
-let serverEnv = { isVercel: false, hasBlob: false, hasGoogleDrive: false };
+let serverEnv = { isVercel: false, hasBlob: false, hasBlobReadWriteToken: false, hasGoogleDrive: false };
 let sourceMode = 'file'; // 'file' | 'url'
 let selectedFile = null;
 let selectedTheme = 'parchment';
@@ -66,6 +66,7 @@ fetch('/api/health')
     serverEnv = {
       isVercel: Boolean(d.isVercel),
       hasBlob: Boolean(d.hasBlob),
+      hasBlobReadWriteToken: Boolean(d.hasBlobReadWriteToken),
       hasGoogleDrive: Boolean(d.hasGoogleDrive),
     };
   })
@@ -220,36 +221,77 @@ function buildExternalShareUrl(book, rawSrcUrl) {
 }
 
 async function uploadViaVercelBlob(file, meta) {
-  const tokenRes = await fetch('/api/blob/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: meta.title }),
-  });
-  const tokenData = await tokenRes.json();
-  if (!tokenRes.ok || !tokenData.clientToken) {
-    throw new Error(tokenData.error || 'Could not obtain upload token.');
-  }
+  const { put, uploadPresigned } = await import('https://esm.sh/@vercel/blob@2.9.0/client');
+  let id;
+  let blobRes;
+  let usedAccess = 'public';
 
-  const { put } = await import('https://esm.sh/@vercel/blob@2.9.0/client');
-  const blobRes = await put(tokenData.pathname, file, {
-    access: 'public',
-    token: tokenData.clientToken,
-    contentType: 'application/pdf',
-    multipart: file.size > 4 * 1024 * 1024,
-    onUploadProgress: (evt) => {
-      if (typeof evt.percentage === 'number') {
-        const pct = Math.round(evt.percentage);
-        progressFill.style.width = `${pct}%`;
-        progressPct.textContent = `${pct}%`;
-      }
-    },
-  });
+  const onUploadProgress = (evt) => {
+    if (typeof evt.percentage === 'number') {
+      const pct = Math.round(evt.percentage);
+      progressFill.style.width = `${pct}%`;
+      progressPct.textContent = `${pct}%`;
+    }
+  };
+
+  if (serverEnv.hasBlobReadWriteToken) {
+    const tokenRes = await fetch('/api/blob/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: meta.title }),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.clientToken) {
+      throw new Error(tokenData.error || 'Could not obtain upload token.');
+    }
+    id = tokenData.id;
+    try {
+      blobRes = await put(tokenData.pathname, file, {
+        access: 'public',
+        token: tokenData.clientToken,
+        contentType: 'application/pdf',
+        multipart: file.size > 4 * 1024 * 1024,
+        onUploadProgress,
+      });
+    } catch {
+      usedAccess = 'private';
+      blobRes = await put(tokenData.pathname, file, {
+        access: 'private',
+        token: tokenData.clientToken,
+        contentType: 'application/pdf',
+        multipart: file.size > 4 * 1024 * 1024,
+        onUploadProgress,
+      });
+    }
+  } else {
+    const slug = meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'book';
+    id = `${slug}-${Math.random().toString(16).slice(2, 8)}`;
+    const pathname = `pdfs/${id}.pdf`;
+    try {
+      blobRes = await uploadPresigned(pathname, file, {
+        access: 'public',
+        handleUploadUrl: '/api/blob/presign',
+        contentType: 'application/pdf',
+        multipart: file.size > 4 * 1024 * 1024,
+        onUploadProgress,
+      });
+    } catch {
+      usedAccess = 'private';
+      blobRes = await uploadPresigned(pathname, file, {
+        access: 'private',
+        handleUploadUrl: '/api/blob/presign',
+        contentType: 'application/pdf',
+        multipart: file.size > 4 * 1024 * 1024,
+        onUploadProgress,
+      });
+    }
+  }
 
   const regRes = await fetch('/api/books/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      id: tokenData.id,
+      id,
       title: meta.title,
       author: meta.author,
       originalFilename: file.name,
@@ -257,6 +299,7 @@ async function uploadViaVercelBlob(file, meta) {
       theme: meta.theme,
       hardCover: meta.hardCover,
       pdfUrl: blobRes.url,
+      blobAccess: usedAccess,
     }),
   });
   const regData = await regRes.json();

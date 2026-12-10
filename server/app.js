@@ -1,8 +1,8 @@
 import express from 'express';
 import multer from 'multer';
 import QRCode from 'qrcode';
-import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
-import { generateClientTokenFromReadWriteToken } from '@vercel/blob/client';
+import { put as blobPut, get as blobGet, list as blobList, del as blobDel, issueSignedToken } from '@vercel/blob';
+import { generateClientTokenFromReadWriteToken, handleUploadPresigned } from '@vercel/blob/client';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
@@ -23,7 +23,8 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const HAS_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+const HAS_BLOB_RW_TOKEN = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+const HAS_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 const STORAGE_DIR = IS_VERCEL ? path.join('/tmp', 'folio-storage') : path.join(ROOT_DIR, 'storage');
 const PDF_DIR = path.join(STORAGE_DIR, 'pdfs');
 const TMP_DIR = path.join(STORAGE_DIR, 'tmp');
@@ -370,15 +371,49 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     isVercel: IS_VERCEL,
     hasBlob: HAS_BLOB,
+    hasBlobReadWriteToken: HAS_BLOB_RW_TOKEN,
     hasGoogleDrive: hasGoogleDriveConfig(),
   });
 });
 
-// Direct client-to-Vercel-Blob token endpoint (bypasses 4.5 MB serverless payload limit when BLOB_READ_WRITE_TOKEN is set)
-app.post('/api/blob/token', async (req, res, next) => {
+// Presigned client upload handler (works with BLOB_STORE_ID + VERCEL_OIDC_TOKEN + BLOB_WEBHOOK_PUBLIC_KEY)
+app.post('/api/blob/presign', async (req, res, next) => {
   try {
     if (!HAS_BLOB) {
       return res.status(400).json({ error: 'Vercel Blob is not configured.' });
+    }
+    const jsonResponse = await handleUploadPresigned({
+      body: req.body,
+      request: req,
+      getSignedToken: async (pathname) => {
+        if (!/^pdfs\/[a-z0-9-]+\.pdf$/.test(pathname)) {
+          throw new Error('Invalid upload pathname.');
+        }
+        const token = await issueSignedToken({
+          pathname,
+          operations: ['put'],
+          allowedContentTypes: ['application/pdf'],
+          maximumSizeInBytes: 100 * 1024 * 1024,
+        });
+        return {
+          token,
+          urlOptions: {
+            allowOverwrite: true,
+          },
+        };
+      },
+    });
+    res.json(jsonResponse);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Direct client-to-Vercel-Blob token endpoint (when BLOB_READ_WRITE_TOKEN is also set)
+app.post('/api/blob/token', async (req, res, next) => {
+  try {
+    if (!HAS_BLOB_RW_TOKEN) {
+      return res.status(400).json({ error: 'BLOB_READ_WRITE_TOKEN is not configured.' });
     }
     const title = String(req.body?.title || 'book').trim();
     const id = generateBookId(title);
@@ -404,7 +439,7 @@ app.post('/api/books/register', async (req, res, next) => {
     if (!HAS_BLOB) {
       return res.status(400).json({ error: 'Vercel Blob is not configured.' });
     }
-    const { id, title, author, originalFilename, fileSize, theme, hardCover, pdfUrl } = req.body || {};
+    const { id, title, author, originalFilename, fileSize, theme, hardCover, pdfUrl, blobAccess } = req.body || {};
     if (!isValidId(id) || typeof pdfUrl !== 'string' || !pdfUrl.startsWith('https://')) {
       return res.status(400).json({ error: 'Invalid registration payload.' });
     }
@@ -420,6 +455,7 @@ app.post('/api/books/register', async (req, res, next) => {
       hardCover: hardCover !== false,
       soundEnabled: true,
       pdfUrl,
+      blobAccess: blobAccess === 'private' ? 'private' : 'public',
       createdAt: new Date().toISOString(),
       views: 0,
       isSample: false,
